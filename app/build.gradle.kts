@@ -6,23 +6,25 @@ plugins {
     alias(libs.plugins.android.application)
 }
 
-val keystorePropsFile = rootProject.file("release.properties")
-val keystoreProps = Properties()
-
-if (keystorePropsFile.exists()) {
-    keystoreProps.load(FileInputStream(keystorePropsFile))
+// 签名材料不随仓库分发：本地放 release.properties / dev.properties 后才会启用对应签名；
+// 文件缺失时构建照常进行，只是产物未签名（debug 会退回 Android 默认 debug 签名）。
+val releasePropsFile = rootProject.file("release.properties")
+val releaseProps = Properties()
+if (releasePropsFile.exists()) {
+    FileInputStream(releasePropsFile).use { releaseProps.load(it) }
 }
+val hasReleaseSigning = releasePropsFile.exists() && listOf(
+    "storeFile", "storePassword", "keyAlias", "keyPassword"
+).all { releaseProps[it] != null }
 
-val hasValidSigningProps = keystorePropsFile.exists().also { exists ->
-    if (exists) {
-        FileInputStream(keystorePropsFile).use { keystoreProps.load(it) }
-    }
-}.let {
-    listOf("storeFile", "storePassword", 
-            "keyAlias", "keyPassword").all { key ->
-        keystoreProps[key] != null
-    }
+val devPropsFile = rootProject.file("dev.properties")
+val devProps = Properties()
+if (devPropsFile.exists()) {
+    FileInputStream(devPropsFile).use { devProps.load(it) }
 }
+val hasDevSigning = devPropsFile.exists() && listOf(
+    "storeFile", "storePassword", "keyAlias", "keyPassword"
+).all { devProps[it] != null }
 
 
 android {
@@ -35,12 +37,20 @@ android {
     }
         
     signingConfigs {
-        if (hasValidSigningProps) {
+        if (hasDevSigning) {
+            create("dev") {
+                storeFile = rootProject.file(devProps["storeFile"] as String)
+                storePassword = devProps["storePassword"] as String
+                keyAlias = devProps["keyAlias"] as String
+                keyPassword = devProps["keyPassword"] as String
+            }
+        }
+        if (hasReleaseSigning) {
             create("release") {
-                storeFile = rootProject.file(keystoreProps["storeFile"] as String)
-                storePassword = keystoreProps["storePassword"] as String
-                keyAlias = keystoreProps["keyAlias"] as String
-                keyPassword = keystoreProps["keyPassword"] as String
+                storeFile = rootProject.file(releaseProps["storeFile"] as String)
+                storePassword = releaseProps["storePassword"] as String
+                keyAlias = releaseProps["keyAlias"] as String
+                keyPassword = releaseProps["keyPassword"] as String
             }
         }
     }
@@ -49,14 +59,34 @@ android {
         applicationId = "com.whale.hand"
         minSdk = 34 
         targetSdk = 36  
-        versionCode = 9
-        versionName = "2.0.1"
+        versionCode = 11
+        versionName = "2.2.0"
         
         vectorDrawables { 
             useSupportLibrary = true
         }
     }
     
+    flavorDimensions += "channel"
+    productFlavors {
+        create("dev") {
+            dimension = "channel"
+            applicationIdSuffix = ".dev"
+            versionNameSuffix = "-dev"
+            if (hasDevSigning) {
+                signingConfig = signingConfigs.getByName("dev")
+            }
+            buildConfigField("boolean", "DEV_CHANNEL", "true")
+        }
+        create("prod") {
+            dimension = "channel"
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+            buildConfigField("boolean", "DEV_CHANNEL", "false")
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17 
         targetCompatibility = JavaVersion.VERSION_17 
@@ -64,21 +94,14 @@ android {
 
     buildTypes {
         debug {
-            if (hasValidSigningProps) {
-                signingConfig = signingConfigs.getByName("release")
+            // 有 dev 签名材料时，debug 也用它，避免和 devRelease 互相覆盖丢数据
+            if (hasDevSigning) {
+                signingConfig = signingConfigs.getByName("dev")
             }
         }
         release {
-            if (hasValidSigningProps) {
-                signingConfig = signingConfigs.getByName("release")
-            }
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-        }
-        // 预览包：沿用 release 签名、关掉 R8，弱机器上快速迭代用
-        create("preview") {
-            initWith(getByName("release"))
-            isMinifyEnabled = false
         }
     }
 
@@ -152,6 +175,7 @@ kotlin {
 dependencies {
 
 
+    implementation(files("libs/zip4j-2.11.5.jar"))
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.constraintlayout)
     implementation(libs.android.material)

@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:padding="20dp">
+
+    <TextView
+        android:id="@+id/tvSheetTitle"
+        style="@style/TextAppearance.Whale.Title"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="注入设置"/>
+
+    <TextView
+        android:id="@+id/tvInjectHint"
+        style="@style/TextAppearance.Whale.Caption"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:text="每轮任务 / 聊天最多带多少条长期记忆"/>
+
+    <TextView
+        android:id="@+id/tvTaskLabel"
+        style="@style/TextAppearance.Whale.Label"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:text="任务注入条数"/>
+
+    <LinearLayout
+        android:id="@+id/llTaskChips"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:orientation="horizontal"/>
+
+    <TextView
+        android:id="@+id/tvChatLabel"
+        style="@style/TextAppearance.Whale.Label"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:text="聊天注入条数"/>
+
+    <LinearLayout
+        android:id="@+id/llChatChips"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:orientation="horizontal"/>
+
+    <com.google.android.material.materialswitch.MaterialSwitch
+        android:id="@+id/swShowTags"
+        style="@style/Widget.Whale.Switch"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:text="显示「等级·类别」标签"
+        android:textColor="@color/text_primary"
+        android:textSize="15sp"/>
+
+    <androidx.appcompat.widget.AppCompatButton
+        android:id="@+id/btnPreview"
+        style="@style/Widget.Whale.Button.Ghost"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="预览聊天注入"/>
+
+    <androidx.appcompat.widget.AppCompatButton
+        android:id="@+id/btnSave"
+        style="@style/Widget.Whale.Button.Primary"
+        android:layout_width="match_parent"
+        android:layout_height="52dp"
+        android:layout_marginTop="12dp"
+        android:text="保存"/>
+</LinearLayout>

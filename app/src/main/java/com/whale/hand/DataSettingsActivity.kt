@@ -1,6 +1,7 @@
 package com.whale.hand
 
 import android.app.AlertDialog
+import android.content.Intent
 import android.os.Bundle
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -15,7 +16,9 @@ import androidx.appcompat.app.AppCompatActivity
 import com.whale.hand.agent.AgentConfig
 import com.whale.hand.agent.AppRules
 import com.whale.hand.agent.ConfigStore
+import com.whale.hand.agent.ExperienceStore
 import com.whale.hand.agent.MemoryStore
+import com.whale.hand.agent.SkillStore
 import com.whale.hand.agent.ToolBridge
 import com.whale.hand.chat.ChatStore
 import com.whale.hand.databinding.ActivityDataSettingsBinding
@@ -38,55 +41,6 @@ class DataSettingsActivity : AppCompatActivity() {
     }
 
     private lateinit var binding: ActivityDataSettingsBinding
-    private var memoryEdit: EditText? = null
-
-    private val exportJsonLauncher =
-        registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-            if (uri != null) {
-                runCatching {
-                    contentResolver.openOutputStream(uri)?.use {
-                        it.write(MemoryStore.exportJson(this).toByteArray(Charsets.UTF_8))
-                    }
-                }.onSuccess { toast("已导出 JSON") }
-                    .onFailure { toast("导出失败：" + it.message) }
-            }
-        }
-
-    private val exportMdLauncher =
-        registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
-            if (uri != null) {
-                runCatching {
-                    contentResolver.openOutputStream(uri)?.use {
-                        it.write(MemoryStore.exportMarkdown(this).toByteArray(Charsets.UTF_8))
-                    }
-                }.onSuccess { toast("已导出 Markdown") }
-                    .onFailure { toast("导出失败：" + it.message) }
-            }
-        }
-
-    private val exportEpisodeLauncher =
-        registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
-            if (uri == null) return@registerForActivityResult
-            thread(name = "whale-export") {
-                val ok = runCatching {
-                    val text = buildEpisodeText()
-                    contentResolver.openOutputStream(uri)?.use {
-                        it.write(text.toByteArray(Charsets.UTF_8))
-                    } ?: error("无法打开输出流")
-                }.isSuccess
-                runOnUiThread { toast(if (ok) "已导出过程记录" else "导出失败") }
-            }
-        }
-
-    private val importLauncher =
-        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri != null) {
-                val text = runCatching {
-                    contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                }.getOrNull()
-                if (text.isNullOrBlank()) toast("读取文件失败") else askImportMode(text)
-            }
-        }
 
     private val exportConfigLauncher =
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -137,7 +91,10 @@ class DataSettingsActivity : AppCompatActivity() {
         ConfigStore.refreshFlag(this)
 
         binding.btnBack.setOnClickListener { finish() }
-        binding.btnMemory.setOnClickListener { v -> haptic(v); showMemoryDialog() }
+        binding.btnMemory.setOnClickListener { v ->
+            haptic(v)
+            startActivity(Intent(this, MemoryCenterActivity::class.java))
+        }
         binding.btnConfigIO.setOnClickListener { v -> haptic(v); showConfigDialog() }
         binding.btnOneTap.setOnClickListener { v -> haptic(v); confirmOneTap() }
         binding.btnPerm.setOnClickListener { v ->
@@ -147,6 +104,10 @@ class DataSettingsActivity : AppCompatActivity() {
             } else {
                 requestPermissions(arrayOf(ToolBridge.PERM_RUN_COMMAND), REQ_TERMUX)
             }
+        }
+        binding.btnBundleIO.setOnClickListener { v ->
+            haptic(v)
+            startActivity(Intent(this, BackupActivity::class.java))
         }
         binding.btnClearChat.setOnClickListener { v -> haptic(v); confirmClearChat() }
     }
@@ -170,7 +131,15 @@ class DataSettingsActivity : AppCompatActivity() {
     }
 
     private fun refreshMemorySummary() {
-        binding.tvMemorySummary.text = "当前 " + MemoryStore.count(this) + " 条记忆"
+        val app = applicationContext
+        thread(name = "whale-data-summary") {
+            val mem = runCatching { MemoryStore.count(app) }.getOrDefault(0)
+            val caseCount = runCatching { ExperienceStore.list(app).size }.getOrDefault(0)
+            val skillCount = runCatching { SkillStore.list(app).size }.getOrDefault(0)
+            runOnUiThread {
+                binding.tvMemorySummary.text = "长期记忆 " + mem + " 条 · 案例 " + caseCount + " · 技能 " + skillCount
+            }
+        }
     }
 
     // ---------------- 配置导入导出 / 一键配置 ----------------
@@ -243,102 +212,7 @@ class DataSettingsActivity : AppCompatActivity() {
             .show()
     }
 
-    // ---------------- 长期记忆 ----------------
-
-    private fun showMemoryDialog() {
-        val d = resources.displayMetrics.density
-        val pad = (16 * d).toInt()
-
-        val edit = EditText(this).apply {
-            setText(MemoryStore.editText(this@DataSettingsActivity))
-            hint = "包名 :: 内容；没有 :: 的算通用记忆。等级由系统按印证次数自动判"
-            minLines = 8
-            gravity = Gravity.TOP
-        }
-        val scroll = ScrollView(this).apply { addView(edit) }
-
-        val btnJson = Button(this).apply { text = "导出 JSON"; textSize = 12f }
-        val btnMd = Button(this).apply { text = "导出 MD"; textSize = 12f }
-        val btnImport = Button(this).apply { text = "导入"; textSize = 12f }
-        val btnEpisode = Button(this).apply { text = "导出过程记录"; textSize = 12f }
-        val btnRules = Button(this).apply { text = "黑名单管理"; textSize = 13f }
-
-        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row1.addView(btnJson, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        row1.addView(btnMd, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        row1.addView(btnImport, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-
-        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row2.addView(btnEpisode, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        row2.addView(btnRules, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, 0)
-            addView(scroll, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, (220 * d).toInt()
-            ))
-            addView(row1)
-            addView(row2)
-        }
-
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("长期记忆（" + MemoryStore.count(this) + " 条）")
-            .setView(box)
-            .setPositiveButton("保存") { _, _ ->
-                val n = MemoryStore.saveFromText(this, edit.text.toString())
-                toast("已保存 " + n + " 条")
-                refreshMemorySummary()
-            }
-            .setNeutralButton("清空") { _, _ ->
-                MemoryStore.clear(this)
-                toast("记忆已清空")
-                refreshMemorySummary()
-            }
-            .setNegativeButton("取消", null)
-            .show()
-
-        memoryEdit = edit
-        dialog.setOnDismissListener { memoryEdit = null }
-
-        btnJson.setOnClickListener { v -> haptic(v); exportJsonLauncher.launch("whale-memory.json") }
-        btnMd.setOnClickListener { v -> haptic(v); exportMdLauncher.launch("whale-memory.md") }
-        btnImport.setOnClickListener { v ->
-            haptic(v)
-            importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-        }
-        btnEpisode.setOnClickListener { v ->
-            haptic(v)
-            val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()).format(Date())
-            exportEpisodeLauncher.launch("whale-episodes-" + stamp + ".txt")
-        }
-        btnRules.setOnClickListener { v ->
-            haptic(v)
-            dialog.dismiss()
-            showRulesDialog()
-        }
-    }
-
-    private fun askImportMode(text: String) {
-        val modes = arrayOf("覆盖（用文件替换现有记忆）", "合并（只加入新条目）", "追加（全部加到末尾）")
-        AlertDialog.Builder(this)
-            .setTitle("导入方式")
-            .setItems(modes) { _, which ->
-                val mode = when (which) {
-                    0 -> MemoryStore.IMPORT_REPLACE
-                    1 -> MemoryStore.IMPORT_MERGE
-                    else -> MemoryStore.IMPORT_APPEND
-                }
-                runCatching {
-                    val n = MemoryStore.importJson(this, text, mode)
-                    toast("已写入 " + n + " 条")
-                    memoryEdit?.setText(MemoryStore.editText(this))
-                    refreshMemorySummary()
-                }.onFailure { toast("导入失败：" + it.message) }
-            }
-            .setNegativeButton("取消", null)
-            .show()
-    }
+    // ---------------- 黑名单 ----------------
 
     private fun showRulesDialog() {
         val d = resources.displayMetrics.density
@@ -370,36 +244,6 @@ class DataSettingsActivity : AppCompatActivity() {
             }
             .setNegativeButton("取消", null)
             .show()
-    }
-
-    // ---------------- 过程记录导出 ----------------
-
-    private fun buildEpisodeText(): String {
-        val sb = StringBuilder()
-        sb.appendLine("# WhaleHand 过程记录")
-        sb.appendLine("# 时间：" + SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date()))
-        sb.appendLine()
-        val dir = File(filesDir, "episodes")
-        val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".jsonl") }
-            ?.sortedBy { it.name }
-            .orEmpty()
-        if (files.isEmpty()) {
-            sb.appendLine("（还没有过程记录）")
-        } else {
-            for (f in files) {
-                sb.appendLine("===== " + f.name + " =====")
-                sb.appendLine(runCatching { f.readText() }.getOrDefault("（读取失败）"))
-                sb.appendLine()
-            }
-        }
-        for (name in arrayOf("cases.json", "skills.json")) {
-            val f = File(filesDir, name)
-            if (f.exists()) {
-                sb.appendLine("===== " + name + " =====")
-                sb.appendLine(runCatching { f.readText() }.getOrDefault("（读取失败）"))
-            }
-        }
-        return sb.toString()
     }
 
     private fun haptic(v: View) {

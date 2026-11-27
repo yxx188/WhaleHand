@@ -19,6 +19,7 @@ out/
 
 # ---------- 签名材料：绝对不要提交 ----------
 release.properties
+dev.properties
 release.keystore
 *.jks
 *.keystore

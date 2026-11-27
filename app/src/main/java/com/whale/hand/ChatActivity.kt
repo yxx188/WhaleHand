@@ -42,6 +42,7 @@ import com.whale.hand.chat.BrainReply
 import com.whale.hand.chat.ChatBrain
 import com.whale.hand.chat.ChatMsg
 import com.whale.hand.chat.ChatStore
+import com.whale.hand.devtools.DevToolsHost
 import com.whale.hand.databinding.ActivityChatBinding
 import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
@@ -106,6 +107,12 @@ class ChatActivity : AppCompatActivity() {
             startActivity(Intent(this, MainActivity::class.java).putExtra(EXTRA_SESSION, sessionId))
         }
         binding.btnAbout.setOnClickListener { showAbout() }
+
+        binding.btnDevTools.visibility = if (DevToolsHost.available) android.view.View.VISIBLE else android.view.View.GONE
+        binding.btnDevTools.setOnClickListener {
+            binding.drawer.closeDrawers()
+            DevToolsHost.open(this)
+        }
         binding.btnAttach.setOnClickListener { showAttachSheet() }
         binding.btnModelEffort.setOnClickListener { showEffortSheet() }
         binding.btnSend.setOnClickListener { send() }

@@ -1,0 +1,12 @@
+# 开发版（dev flavor）的签名材料，本地放在工程根目录，文件名固定为 dev.properties。
+# 不要提交到仓库（.gitignore 已忽略）。不填也能构建，只是 dev 产物未签名。
+#
+# 自己生成一把开发钥匙（示例）：
+#   keytool -genkeypair -v -keystore dev.keystore -alias whaledev \
+#     -keyalg RSA -keysize 2048 -validity 10000 \
+#     -storepass <你的密码> -keypass <你的密码> -dname "CN=WhaleHand Dev"
+#
+storeFile=dev.keystore
+storePassword=
+keyAlias=whaledev
+keyPassword=

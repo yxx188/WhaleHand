@@ -83,7 +83,7 @@ class AgentLoop(
             var pageWarn = ""
             var blockStreak = 0
             var noteCount = 0
-            val notes = ArrayList<Pair<String, String>>()
+            val notes = ArrayList<MemoryStore.Note>()
             val pageWindow = ArrayDeque<Boolean>()
             val recent = ArrayDeque<String>()
 
@@ -101,7 +101,16 @@ class AgentLoop(
 
                 log("规划：先明确什么算完成…")
                 runCatching {
-                    LlmClient.planTask(goal, MemoryStore.recallText(ctx, startPkg), startPkg)
+                    LlmClient.planTask(
+                        goal,
+                        MemoryStore.promptBlock(
+                            ctx,
+                            startPkg,
+                            AgentConfig.memoryTaskLimit,
+                            AgentConfig.memoryShowLevel
+                        ),
+                        startPkg
+                    )
                 }
                     .onSuccess { p ->
                         if (p.isNotBlank()) {
@@ -223,8 +232,12 @@ class AgentLoop(
                     val context = buildString {
                         appendLine("【长期记忆（按应用分开，只有已验证的可当证据）】")
                         appendLine(
-                            MemoryStore.recallText(ctx, svc.lastPackage)
-                                .ifBlank { "（还没有）" }
+                            MemoryStore.promptBlock(
+                                ctx,
+                                svc.lastPackage,
+                                AgentConfig.memoryTaskLimit,
+                                AgentConfig.memoryShowLevel
+                            ).ifBlank { "（还没有）" }
                         )
                         appendLine("【本次任务记忆】")
                         appendLine(memory.ifBlank { "（空）" })
@@ -292,15 +305,21 @@ class AgentLoop(
                                 log("  （本局记忆写入已达上限，跳过）")
 
                             else -> {
-                                val (scopeRaw, bodyRaw) = MemoryStore.splitScope(action.remember)
-                                val clean = MemoryStore.sanitize(bodyRaw)
+                                // 支持三种写法：[类别]内容 / [类别]通用：内容 / 通用：[类别]内容
+                                val firstTag = MemoryCategory.parseTag(action.remember)
+                                val (scopeRaw, bodyRaw) = MemoryStore.splitScope(
+                                    if (firstTag != null) firstTag.second else action.remember
+                                )
+                                val bodyTag = MemoryCategory.parseTag(bodyRaw)
+                                val cat = firstTag?.first ?: bodyTag?.first ?: ""
+                                val clean = MemoryStore.sanitize(bodyTag?.second ?: bodyRaw)
                                 if (clean.isBlank()) {
                                     log("  （记忆含坐标/id 或太短，已丢弃）")
                                 } else {
                                     val scope = scopeRaw.ifBlank {
                                         svc.lastPackage.ifBlank { MemoryStore.SCOPE_GLOBAL }
                                     }
-                                    notes.add(scope to clean)
+                                    notes.add(MemoryStore.Note(scope, clean, cat))
                                     noteCount++
                                     val where =
                                         if (scope == MemoryStore.SCOPE_GLOBAL) "通用" else scope
@@ -502,6 +521,10 @@ class AgentLoop(
 
                 val epId = EpisodeRecorder.currentEpisodeId()
                 EpisodeRecorder.finish(ctx, finalExit == "done", finalReason, finalExit)
+                // 任务日志头行补上 ep，供「满意 / 不满意 → 案例卡回灌」用；必须赶在 TaskLogStore.end 之前写
+                if (epId.isNotBlank()) {
+                    runCatching { TaskLogStore.attachEpisode(ctx, epId) }
+                }
 
                 if (notes.isNotEmpty()) {
                     runCatching {
@@ -516,6 +539,8 @@ class AgentLoop(
                             .onFailure { log("  案例生成失败：${it.message}") }
                         runCatching { SkillStore.extract(ctx, epId) }
                             .onFailure { log("  技能抽取失败：${it.message}") }
+                        runCatching { EpisodeRecorder.prune(ctx, AgentConfig.episodeKeepDays) }
+                            .onFailure { log("  过程记录清理失败：${it.message}") }
                     }
                 }
 

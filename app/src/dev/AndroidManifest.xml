@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <application>
+        <service
+            android:name=".service.QuickTileService"
+            android:exported="true"
+            android:icon="@android:drawable/ic_menu_edit"
+            android:label="WhaleHand Dev 输入框"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            tools:replace="android:label">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE"/>
+            </intent-filter>
+        </service>
+
+        <provider
+            android:name=".devtools.DevProvider"
+            android:authorities="${applicationId}.devtools"
+            android:exported="false"
+            android:initOrder="100"/>
+
+        <activity
+            android:name=".devtools.DevHomeActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize"/>
+        <activity
+            android:name=".devtools.DataOverviewActivity"
+            android:exported="false"/>
+        <activity
+            android:name=".devtools.PromptPreviewActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize"/>
+        <activity
+            android:name=".devtools.FeatureFlagsActivity"
+            android:exported="false"/>
+    </application>
+</manifest>

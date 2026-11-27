@@ -64,6 +64,16 @@
             android:exported="false"
             android:windowSoftInputMode="adjustResize"/>
 
+        <activity
+            android:name=".MemoryCenterActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize"/>
+
+        <activity
+            android:name=".BackupActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize"/>
+
 
         <receiver
             android:name=".agent.ToolResultReceiver"

@@ -15,6 +15,7 @@ import java.util.Locale
  * 之后每行是一句日志正文，原样给人看。
  *
  * verdict：0 未判定，1 满意，2 不满意。人点过之后以它为准。
+ * ep：这一局对应的过程记录 id（任务结束时由 AgentLoop 写入），用于判决回灌案例卡。
  */
 object TaskLogStore {
 
@@ -35,7 +36,8 @@ object TaskLogStore {
         val steps: Int,
         val exitReason: String,
         val verdict: Int,
-        val lineCount: Int
+        val lineCount: Int,
+        val ep: String = ""
     )
 
     private fun dir(ctx: Context) = File(ctx.filesDir, "tasklogs")
@@ -56,6 +58,7 @@ object TaskLogStore {
         head.put("steps", 0)
         head.put("exitReason", "")
         head.put("verdict", VERDICT_NONE)
+        head.put("ep", "")
         runCatching { file(ctx, id).writeText(head.toString() + "\n") }
         prune(ctx)
         return id
@@ -114,7 +117,8 @@ object TaskLogStore {
                     steps = head.optInt("steps", 0),
                     exitReason = head.optString("exitReason"),
                     verdict = head.optInt("verdict", VERDICT_NONE),
-                    lineCount = (lines.size - 1).coerceAtLeast(0)
+                    lineCount = (lines.size - 1).coerceAtLeast(0),
+                    ep = head.optString("ep")
                 )
             }.getOrNull()
         }.sortedByDescending { it.startAt }
@@ -129,7 +133,11 @@ object TaskLogStore {
         }.getOrDefault("")
     }
 
+    /**
+     * 写判决。ep 非空且是「满意 / 不满意」时，顺手回灌这一局的案例卡。
+     */
     fun setVerdict(ctx: Context, id: String, verdict: Int) {
+        var ep = ""
         synchronized(lock) {
             runCatching {
                 val f = file(ctx, id)
@@ -139,6 +147,7 @@ object TaskLogStore {
                         val head = runCatching { JSONObject(lines[0]) }.getOrNull()
                         if (head != null) {
                             head.put("verdict", verdict)
+                            ep = head.optString("ep")
                             lines[0] = head.toString()
                             f.writeText(lines.joinToString("\n") + "\n")
                         }
@@ -146,6 +155,42 @@ object TaskLogStore {
                 }
             }
         }
+        if ((verdict == VERDICT_OK || verdict == VERDICT_BAD) && ep.isNotBlank()) {
+            runCatching { ExperienceStore.markVerdict(ctx, ep, verdict == VERDICT_OK) }
+        }
+    }
+
+    /**
+     * 把过程记录 id 写进当前任务日志的头行。
+     * AgentLoop 在 EpisodeRecorder.finish 之后、TaskRunner 结束日志之前调用。
+     */
+    fun attachEpisode(ctx: Context, epId: String) {
+        if (epId.isBlank()) return
+        val id = currentId
+        if (id.isBlank()) return
+        synchronized(lock) {
+            runCatching {
+                val f = file(ctx, id)
+                if (f.exists()) {
+                    val lines = f.readLines().toMutableList()
+                    if (lines.isNotEmpty()) {
+                        val head = runCatching { JSONObject(lines[0]) }.getOrNull()
+                        if (head != null) {
+                            head.put("ep", epId)
+                            lines[0] = head.toString()
+                            f.writeText(lines.joinToString("\n") + "\n")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** 按过程记录 id 找任务日志（任务台历史 / 记忆中心联动用） */
+    fun findByEpisode(ctx: Context, ep: String): TaskLog? {
+        val id = ep.trim()
+        if (id.isBlank()) return null
+        return list(ctx).firstOrNull { it.ep == id }
     }
 
     fun delete(ctx: Context, id: String) {

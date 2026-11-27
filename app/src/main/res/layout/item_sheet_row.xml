@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/bg_drawer_item"
+    android:clickable="true"
+    android:focusable="true"
+    android:gravity="center_vertical"
+    android:minHeight="52dp"
+    android:orientation="horizontal"
+    android:paddingStart="16dp"
+    android:paddingEnd="16dp">
+
+    <ImageView
+        android:id="@+id/ivIcon"
+        android:layout_width="@dimen/icon_lg"
+        android:layout_height="@dimen/icon_lg"
+        android:contentDescription="图标"
+        android:src="@drawable/ic_storage"
+        android:tint="@color/text_secondary"/>
+
+    <TextView
+        android:id="@+id/tvTitle"
+        style="@style/TextAppearance.Whale.Body"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="14dp"
+        android:layout_weight="1"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:text="菜单项"/>
+
+    <TextView
+        android:id="@+id/tvValue"
+        style="@style/TextAppearance.Whale.Caption"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="8dp"
+        android:text=""/>
+
+    <ImageView
+        android:id="@+id/ivChevron"
+        android:layout_width="@dimen/icon_md"
+        android:layout_height="@dimen/icon_md"
+        android:contentDescription="进入"
+        android:src="@drawable/ic_chevron_right"
+        android:tint="@color/text_tertiary"/>
+</LinearLayout>

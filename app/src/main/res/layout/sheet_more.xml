@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:padding="20dp">
+
+    <TextView
+        android:id="@+id/tvSheetTitle"
+        style="@style/TextAppearance.Whale.Title"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="更多操作"/>
+
+    <TextView
+        android:id="@+id/tvMoreHint"
+        style="@style/TextAppearance.Whale.Caption"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:text="备份、注入、分类和清理都在这里"/>
+
+    <androidx.core.widget.NestedScrollView
+        android:id="@+id/scrollMore"
+        android:layout_width="match_parent"
+        android:layout_height="360dp"
+        android:layout_marginTop="8dp"
+        android:fillViewport="true">
+
+        <LinearLayout
+            android:id="@+id/llMoreRows"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"/>
+    </androidx.core.widget.NestedScrollView>
+</LinearLayout>

@@ -89,6 +89,28 @@ object AgentConfig {
         get() = sp.getBoolean("record_episodes", true)
         set(v) { sp.edit().putBoolean("record_episodes", v).apply() }
 
+    // ---------------- 记忆中心 ----------------
+
+    /** 任务注入长期记忆的条数 */
+    var memoryTaskLimit: Int
+        get() = sp.getInt("memory_task_limit", 24).coerceIn(0, 200)
+        set(v) { sp.edit().putInt("memory_task_limit", v.coerceIn(0, 200)).apply() }
+
+    /** 聊天注入长期记忆的条数 */
+    var memoryChatLimit: Int
+        get() = sp.getInt("memory_chat_limit", 16).coerceIn(0, 200)
+        set(v) { sp.edit().putInt("memory_chat_limit", v.coerceIn(0, 200)).apply() }
+
+    /** 注入时是否带「等级·类别」标签 */
+    var memoryShowLevel: Boolean
+        get() = sp.getBoolean("memory_show_level", true)
+        set(v) { sp.edit().putBoolean("memory_show_level", v).apply() }
+
+    /** 过程记录保留天数，0 表示永久保留 */
+    var episodeKeepDays: Int
+        get() = sp.getInt("episode_keep_days", 30).coerceIn(0, 3650)
+        set(v) { sp.edit().putInt("episode_keep_days", v.coerceIn(0, 3650)).apply() }
+
     // ---------------- 彩蛋 ----------------
 
     /** 无限制模式：持久化，重启保持，不会自己关掉 */

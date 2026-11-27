@@ -1,0 +1,149 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:padding="20dp">
+
+    <TextView
+        android:id="@+id/tvSheetTitle"
+        style="@style/TextAppearance.Whale.Title"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="编辑记忆"/>
+
+    <com.google.android.material.textfield.TextInputLayout
+        android:id="@+id/tilText"
+        style="@style/Widget.Whale.TextField"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:hint="记忆内容">
+
+        <com.google.android.material.textfield.TextInputEditText
+            android:id="@+id/etText"
+            style="@style/Widget.Whale.EditText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="top|start"
+            android:importantForAutofill="no"
+            android:inputType="textMultiLine"
+            android:maxLength="80"
+            android:maxLines="4"
+            android:minLines="2"/>
+    </com.google.android.material.textfield.TextInputLayout>
+
+    <TextView
+        android:id="@+id/tvCharCount"
+        style="@style/TextAppearance.Whale.Caption"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:gravity="end"
+        android:text="0 / 80"/>
+
+    <TextView
+        android:id="@+id/tvScopeLabel"
+        style="@style/TextAppearance.Whale.Label"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:text="作用范围"/>
+
+    <androidx.appcompat.widget.AppCompatButton
+        android:id="@+id/btnScope"
+        style="@style/Widget.Whale.Button.Secondary"
+        android:layout_width="match_parent"
+        android:layout_height="40dp"
+        android:layout_marginTop="6dp"
+        android:minHeight="40dp"
+        android:text="通用"/>
+
+    <TextView
+        android:id="@+id/tvCatLabel"
+        style="@style/TextAppearance.Whale.Label"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:text="分类"/>
+
+    <androidx.appcompat.widget.AppCompatButton
+        android:id="@+id/btnCategory"
+        style="@style/Widget.Whale.Button.Secondary"
+        android:layout_width="match_parent"
+        android:layout_height="40dp"
+        android:layout_marginTop="6dp"
+        android:minHeight="40dp"
+        android:text="其他"/>
+
+    <TextView
+        android:id="@+id/tvLevelLabel"
+        style="@style/TextAppearance.Whale.Label"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:text="印证等级"/>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:orientation="horizontal">
+
+        <androidx.appcompat.widget.AppCompatButton
+            android:id="@+id/btnMarkVerified"
+            style="@style/Widget.Whale.Button.Ghost"
+            android:layout_width="0dp"
+            android:layout_height="40dp"
+            android:layout_weight="1"
+            android:minHeight="40dp"
+            android:text="标为已验证"/>
+
+        <androidx.appcompat.widget.AppCompatButton
+            android:id="@+id/btnMarkAssumed"
+            style="@style/Widget.Whale.Button.Ghost"
+            android:layout_width="0dp"
+            android:layout_height="40dp"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:minHeight="40dp"
+            android:text="降为假设"/>
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/tvMeta"
+        style="@style/TextAppearance.Whale.Caption"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:text="创建于刚刚 · 命中 1 次"/>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <androidx.appcompat.widget.AppCompatButton
+            android:id="@+id/btnDelete"
+            style="@style/Widget.Whale.Button.Ghost"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:minHeight="40dp"
+            android:text="删除"
+            android:textColor="@color/danger"/>
+
+        <Space
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1"/>
+
+        <androidx.appcompat.widget.AppCompatButton
+            android:id="@+id/btnSave"
+            style="@style/Widget.Whale.Button.Primary"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="保存"/>
+    </LinearLayout>
+</LinearLayout>

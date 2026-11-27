@@ -6,7 +6,7 @@
   <img alt="license" src="https://img.shields.io/badge/license-GPLv3-blue.svg">
   <img alt="android" src="https://img.shields.io/badge/Android-14%2B-3DDC84?logo=android&logoColor=white">
   <img alt="kotlin" src="https://img.shields.io/badge/Kotlin-2.3-7F52FF?logo=kotlin&logoColor=white">
-  <img alt="version" src="https://img.shields.io/badge/version-2.0.1-%2300d4ff">
+  <img alt="version" src="https://img.shields.io/badge/version-2.2.0-%2300d4ff">
 </p>
 
 WhaleHand 是一个开源的 Android AI Agent 客户端。你不需要记按钮在哪、也不需要写自动化脚本——在聊天框里说一句「打开设置看看蓝牙连没连」，它会自己拆步骤，**真的去点你的手机屏幕**；做完回来告诉你结果。
@@ -17,7 +17,9 @@ WhaleHand 是一个开源的 Android AI Agent 客户端。你不需要记按钮�
 
 - 🗣 **聊天即入口** —— 会话列表、气泡、流式输出；AI 判断你是想聊天还是想让它动手，动手前弹「发起任务」卡片，目标还能改。
 - 🖐 **真的会点屏幕** —— 节点树 dump（最多 900 个节点 / 40 层）+ 坐标兜底；支持 tap / swipe / scroll / input / back / home / wait，H5 和游戏读不到节点时走视觉描述。
-- 🧠 **三层记忆** —— 任务内工作记忆 → 长期记忆（按应用隔离、经验分级）→ 经验卡片 / 技能。设计细节见 [docs/MEMORY.md](docs/MEMORY.md)。
+- 🧠 **三层记忆 + 记忆中心** —— 任务内工作记忆 → 长期记忆（按应用隔离、经验分级）→ 经验卡片 / 技能；设置里的「记忆中心」可逐条查看 / 编辑 / 分类 / 校正等级，案例、技能、过程记录同页管理。设计见 [docs/MEMORY.md](docs/MEMORY.md)。
+- 🗂 **整包备份 / 迁移** —— 把记忆、案例、技能、日志、会话和配置打成一个 `.whbak`（可加密），换机或开发版 / 使用版之间直接搬。
+- 🧪 **开发版 / 使用版双渠道** —— 一套源码出两个包：`prod` 给日常用，`dev` 带开发者操作台（数据总览 / Prompt 注入预览 / 实验开关），两个包可共存。
 - 🌊 **流式思考** —— SSE 实时显示推理过程，结束后折叠成「已深度思考 · N 字」，可展开、可复制；思考强度 5 档可调。
 - 🎛 **模型档案** —— 任意 OpenAI 兼容接口；默认 DeepSeek，可建多个档案（文本 / 视觉）随时切换。
 - 👁 **视觉外挂（可选）** —— 控件树不可靠时，用多模态模型描述截图，默认智谱 `glm-4v-flash`。
@@ -35,7 +37,7 @@ WhaleHand 是一个开源的 Android AI Agent 客户端。你不需要记按钮�
 |:---:|:---:|
 | <img src="docs/screenshots/settings.png" width="300" alt="设置"> | <img src="docs/screenshots/drawer.png" width="300" alt="抽屉"> |
 
-> 截图取自作者自用机（Android 17 / OriginOS），版本 2.0「深海极光」。
+> 截图取自作者自用机（Android 17 / OriginOS），2.0「深海极光」时期；2.2 视觉一致，新增的记忆中心 / 开发版操作台暂未入镜。
 
 ## 🔧 它是怎么工作的
 
@@ -71,24 +73,40 @@ flowchart TD
 
 ### 2. 构建
 
+工程有 `prod` / `dev` 两个渠道（flavor），构建时带上前缀：
+
 ```bash
 # Linux / macOS（仓库自带 wrapper）
-./gradlew assembleDebug
+./gradlew assembleProdDebug     # 日常调试包（默认 debug 签名）
+./gradlew assembleDevDebug      # 开发版调试包（包名 .dev，可共存）
+./gradlew assembleProdRelease   # 正式包（需要 release 签名材料）
+./gradlew assembleDevRelease    # 开发版正式包（需要 dev 签名材料）
 
-# Windows：用 Android Studio 打开根目录直接 Run；或装好 Gradle 9.6 后
-gradle assembleDebug
+# Windows：Android Studio 打开根目录 Run；或装好 Gradle 9.6 后
+gradle assembleProdDebug
 ```
 
 > ⚠️ Windows 下工程路径不要含中文/非 ASCII 字符，AGP 会拒绝构建（报 `project path contains non-ASCII characters`）。克隆到纯英文路径即可。
 
-产物：`app/build/outputs/apk/debug/app-debug.apk`
+产物（AGP 9 路径带 flavor 目录）：
 
-release 包需要你自己的签名：把 `release.properties.example` 复制成 `release.properties`，填好 keystore 信息（`release.properties` 和 `release.keystore` 已被 `.gitignore` 忽略，别提交）。
+- `app/build/outputs/apk/prod/debug/app-prod-debug.apk`
+- `app/build/outputs/apk/dev/release/app-dev-release.apk`
+- 正式包：`app/build/outputs/apk/prod/release/app-prod-release.apk`
+
+签名材料不在仓库里，本地自行准备（两份模板都在根目录）：
+
+- `release.properties.example` → `release.properties`（使用版签名，建议用你自己的 keystore）
+- `dev.properties.example` → `dev.properties`（开发版签名，另生成一把开发钥匙）
+
+没有签名材料也能构建，只是产物未签名；`debug` 会自动退回 Android 默认 debug 签名。
 
 ### 3. 安装与首次配置
 
 ```bash
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/prod/debug/app-prod-debug.apk
+# 开发版（另一个包名，可同时装）
+adb install -r app/build/outputs/apk/dev/debug/app-dev-debug.apk
 ```
 
 1. 打开 WhaleHand →「设置」→「模型档案」→ 新建一个文本模型档案，填 API Key（默认地址指向 DeepSeek；其他 OpenAI 兼容服务同理）。
@@ -136,16 +154,18 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 | 完成判定 | 必须从当前屏幕抄一段原文当证据，连续失败会终止 |
 | shell 约束 | 命令黑名单 + 路径白名单 + 20 秒超时 + 输出截断 1200 字 |
 | 配置导出 | 可选脱敏（不包含 API Key） |
+| 整包备份 | `.whbak` 可设密码（AES-256）；不设密码时会提示文件里含 Key |
 
 ## ⚠️ 已知限制
 
-- **只支持 Android 14+**（手机版 `minSdk 34`）。给 Android 11 平板的 A30 变体还没合并进本仓库。
+- **只支持 Android 14+**（`minSdk 34`）。Android 11 的 a30 变体已封存，本仓库不含；以后如需要会合并成 `device` flavor 维度。
 - 依赖界面可达性：H5、游戏、自绘界面的控件树经常不可靠，只能靠视觉描述凑合。
 - 每步一次模型调用：**慢且贵**，20 步以上的任务体验一般。
 - 单步决策，没有全局规划器；复杂任务容易在中间迷路。
 - 厂商系统差异大（后台保活、悬浮窗、无障碍限制），作者只在 vivo X200 / OriginOS 上长期验证。
 - 无限制模式需要 root，且依赖明口令，**不建议日常开**。
 - 本仓库不含签名材料，自己构建的包与官方包签名不同，互相不能覆盖安装（需先备份数据并卸载）。
+- 开发版与使用版不要同时开无障碍服务（会互相抢点击）；日常只开使用版。
 
 ## 🗂 目录结构
 
@@ -154,23 +174,32 @@ app/src/main/java/com/whale/hand/
 ├── ChatActivity.kt          # 聊天主页：会话、流式思考、任务卡、附件
 ├── MainActivity.kt          # 任务台：目标、运行状态、日志、历史
 ├── SettingsActivity.kt      # 设置总入口
-├── agent/                   # 核心：决策循环、模型客户端、记忆/经验/技能、配置
+├── MemoryCenterActivity.kt  # 记忆中心：记忆/案例/技能/过程记录四页签
+├── BackupActivity.kt        # 整包备份 / 迁移（.whbak）
+├── agent/                   # 核心：决策循环、模型客户端、记忆三件套、备份、配置
 │   ├── AgentLoop.kt         #   单步决策循环 + 安全阀
 │   ├── LlmClient.kt         #   decide / reflect / chat / chatStream
 │   ├── MemoryStore.kt       #   长期记忆（按应用 scope、hits 分级）
+│   ├── CategoryStore.kt     #   记忆分类
+│   ├── MemoryBackup.kt      #   记忆写前自动备份
 │   ├── ExperienceStore.kt   #   经验卡片（任务复盘）
 │   ├── SkillStore.kt        #   技能（反复成功的路径）
+│   ├── BackupBundle.kt      #   整包备份：zip / AES
+│   ├── FeatureFlags.kt      #   开发版实验开关壳
 │   ├── ToolBridge.kt        #   Termux shell 通道
 │   └── TaskLogStore.kt      #   任务日志
 ├── chat/                    # ChatBrain（聊天决策）、ChatStore（会话持久化）
 ├── service/                 # 无障碍服务、悬浮窗、通知、快捷开关
 └── ...                      # 各设置子页（模型/视觉/行为/外观/数据）
-docs/                        # 架构、记忆设计、截图
+app/src/dev/                 # 仅 dev flavor 编译：开发者操作台
+└── java/com/whale/hand/devtools/   # DevProvider / 数据总览 / Prompt 预览 / 实验开关
+docs/                        # 架构、记忆设计、FAQ、截图
 ```
 
 ## 🗺 路线图
 
-- [ ] 合并 Android 11 变体（A30），改 productFlavors 单工程
+- [ ] 记忆库 SQLite 化：索引 + 2-gram 检索 + 学习闭环（先在开发版演练迁移）
+- [ ] 开发版操作台第二批：网络 / 耗时日志面板（Key 脱敏）、包工厂 `.whpack`
 - [ ] 增量 dump、视觉调用节流、上下文压缩——直接降低单任务成本
 - [ ] 多步计划器（现在是一步一决策）
 - [ ] 更多模型 provider 预设
@@ -196,6 +225,8 @@ docs/                        # 架构、记忆设计、截图
 ## 🙏 致谢
 
 - [Termux](https://termux.dev/) —— RUN_COMMAND 工具通道
+- [zip4j](https://github.com/srikanth-lingala/zip4j)（Apache-2.0）—— 整包备份 / 加密
+- 第三方组件完整清单：[docs/THIRD-PARTY.md](docs/THIRD-PARTY.md)
 - AndroidX / Material Components
 - DeepSeek / 智谱开放平台 —— 默认模型接口
 - 以及所有被这只鲸鱼点过的 App（抱歉）

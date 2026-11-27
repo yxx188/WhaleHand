@@ -82,7 +82,7 @@ class SettingsActivity : AppCompatActivity() {
             THEME_NAMES[AgentConfig.themeMode.coerceIn(0, 2)] +
                 " · 预览" + STYLE_NAMES[AgentConfig.previewStyle.coerceIn(0, 3)]
 
-        binding.tvDataSummary.text = "记忆 " + MemoryStore.count(this) + " 条 · 配置 / 权限 / 清理"
+        binding.tvDataSummary.text = "记忆 " + MemoryStore.count(this) + " 条 · 案例 / 技能 / 过程记录 / 配置"
 
         binding.tvAboutSummary.text = "v" + BuildConfig.VERSION_NAME + " · 让 AI 替你用手点手机"
     }
@@ -94,7 +94,7 @@ class SettingsActivity : AppCompatActivity() {
                 "让 AI 替你用手点手机。\n\n" +
                     "聊天可以闲聊，也可以让它动手；动手前会先跟你确认目标。\n" +
                     "涉及支付 / 密码 / 验证码的操作，它不会自己做。\n\n" +
-                    "界面：深海极光 · V2.0"
+                    "界面：深海极光 · V2.1"
             )
             .setPositiveButton("知道啦", null)
             .show()

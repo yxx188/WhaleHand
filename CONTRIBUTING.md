@@ -14,9 +14,9 @@
 ## 提交 PR
 
 - 从 `main` 切分支，一次改动只做一件事
-- 本地构建通过：`./gradlew assembleDebug`（或 Android Studio 直接 Run）
-- 新增依赖请说明理由，别把包体做大
-- 不要提交 `release.properties`、`release.keystore` 或任何 API Key
+- 本地构建通过：`./gradlew assembleProdDebug`（或 Android Studio 直接 Run）；改 dev 渠道相关代码再跑一次 `assembleDevDebug`
+- 新增依赖请说明理由，别把包体做大；大文件（license 不允许的）不要进仓库
+- 不要提交 `release.properties`、`dev.properties`、`release.keystore`、`dev.keystore` 或任何 API Key；签名只留 `*.properties.example` 模板
 - Windows 上工程路径别含中文/非 ASCII 字符（AGP 会直接拒绝构建）
 - 中文 / 英文注释、提交信息都可以
 

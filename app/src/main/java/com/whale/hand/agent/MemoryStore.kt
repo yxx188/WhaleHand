@@ -13,7 +13,8 @@ import java.util.Locale
  * 三层记忆里的 L3 语义层：结构化、永久保存、上限 200 条。
  *
  * 文件：filesDir/memory.jsonl，一行一条 JSON。
- * 条目：scope / text / hits / updatedAt / ep
+ * 条目：scope / text / hits / updatedAt / ep / cat
+ * - cat：分类 id（内置种子或 CategoryStore 新增的分类）；旧数据为空，读时按规则现算
  * - scope：global 或某个应用的包名
  * - hits：这条知识被不同任务重复印证的次数，验证权在系统，不在模型
  * - 等级由 hits 推导：1 假设、2 观察、3 及以上已验证
@@ -47,10 +48,20 @@ object MemoryStore {
         val text: String,
         val hits: Int,
         val updatedAt: Long,
-        val ep: String
+        val ep: String,
+        val cat: String = ""
     ) {
         val level: String get() = MemoryStore.levelOf(hits)
     }
+
+    /** 模型 remember 解析出来的一条待提交记忆 */
+    data class Note(val scope: String, val text: String, val cat: String)
+
+    /** 长期记忆统计（记忆中心顶部卡片用） */
+    data class Stats(val total: Int, val verified: Int, val observed: Int, val assumed: Int)
+
+    /** 逐条编辑的结果；merged=true 表示撞上了同内容条目、已经合并 */
+    data class UpdateResult(val ok: Boolean, val merged: Boolean, val message: String)
 
     fun levelOf(hits: Int): String = when {
         hits >= 3 -> "verified"
@@ -88,7 +99,10 @@ object MemoryStore {
                                     text = text,
                                     hits = o.optInt("hits", 1).coerceIn(1, MAX_HITS),
                                     updatedAt = o.optLong("updatedAt", 0L),
-                                    ep = o.optString("ep")
+                                    ep = o.optString("ep"),
+                                    cat = o.optString("cat").ifBlank {
+                                        MemoryCategory.classify(text)
+                                    }
                                 )
                             )
                         }
@@ -109,6 +123,7 @@ object MemoryStore {
                 o.put("hits", e.hits)
                 o.put("updatedAt", e.updatedAt)
                 o.put("ep", e.ep)
+                o.put("cat", e.cat)
                 sb.append(o.toString()).append('\n')
             }
             file(ctx).writeText(sb.toString())
@@ -170,6 +185,65 @@ object MemoryStore {
         return sb.toString().trim()
     }
 
+    // ---------------- 注入渲染（记忆中心统一口径） ----------------
+
+    /**
+     * 任务注入：通用条目 + 当前应用条目，按 hits / 新鲜度取 limit 条。
+     * 标签格式 `- [已验证·路径]（通用）内容`；showTags=false 时省掉「等级·类别」。
+     */
+    fun promptBlock(ctx: Context, pkg: String, limit: Int, showTags: Boolean): String {
+        if (limit <= 0) return ""
+        val list = recall(ctx, pkg, limit)
+        if (list.isEmpty()) return ""
+        return renderBlock(ctx, list, showTags)
+    }
+
+    /** 聊天注入：通用条目 + 已验证的应用条目（hits ≥ 3），最多 limit 条 */
+    fun chatPromptBlock(ctx: Context, limit: Int, showTags: Boolean): String {
+        if (limit <= 0) return ""
+        val all = load(ctx)
+        val globals = all.filter { it.scope == SCOPE_GLOBAL }
+            .sortedWith(compareByDescending<Entry> { it.hits }.thenByDescending { it.updatedAt })
+        val apps = all.filter { it.scope != SCOPE_GLOBAL && it.hits >= 3 }
+            .sortedWith(compareByDescending<Entry> { it.hits }.thenByDescending { it.updatedAt })
+        val list = (globals + apps).take(limit)
+        if (list.isEmpty()) return ""
+        return renderBlock(ctx, list, showTags)
+    }
+
+    /** 分类 id → 中文显示名；查不到的分类一律显示「其他」 */
+    fun catLabel(ctx: Context, cat: String): String {
+        val id = cat.trim()
+        if (id.isEmpty()) return MemoryCategory.label(MemoryCategory.MISC)
+        MemoryCategory.fromName(id)?.let { return MemoryCategory.label(it) }
+        return CategoryStore.find(ctx, id)?.name ?: MemoryCategory.label(id)
+    }
+
+    private fun renderBlock(ctx: Context, list: List<Entry>, showTags: Boolean): String {
+        // 分类表只读一次，避免每条记忆都去读盘
+        val categories = if (showTags) CategoryStore.list(ctx) else emptyList()
+        val sb = StringBuilder()
+        for (e in list) {
+            val scopeTag = if (e.scope == SCOPE_GLOBAL) "（通用）" else "（本应用）"
+            sb.append("- ")
+            if (showTags) {
+                val cat = e.cat.ifBlank { MemoryCategory.classify(e.text) }
+                val catName = categories.firstOrNull { it.id == cat }?.name
+                    ?: MemoryCategory.label(cat)
+                sb.append('[').append(levelName(e.level)).append('·')
+                    .append(catName).append(']')
+            }
+            sb.append(scopeTag).append(e.text).append('\n')
+        }
+        return sb.toString().trim()
+    }
+
+    private fun levelName(level: String): String = when (level) {
+        "verified" -> "已验证"
+        "observed" -> "观察"
+        else -> "假设"
+    }
+
     // ---------------- 写入 ----------------
 
     /** 去掉坐标、id、#编号；太短也丢弃 */
@@ -209,18 +283,20 @@ object MemoryStore {
     /**
      * 一局结束时提交。同一 scope 同一内容再出现就是 hits+1，
      * 换了一个 episode 才算：本局自己重复写不涨 hits。
+     * 自动写入不备份（手动增改删才备份）。
      * @return 实际写入或刷新的条数
      */
-    fun commit(ctx: Context, notes: List<Pair<String, String>>, pkg: String, episode: String): Int {
+    fun commit(ctx: Context, notes: List<Note>, pkg: String, episode: String): Int {
         if (notes.isEmpty()) return 0
         synchronized(lock) {
             val list = load(ctx).toMutableList()
             val now = System.currentTimeMillis()
             var touched = 0
-            for ((scopeRaw, textRaw) in notes) {
-                val text = sanitize(textRaw)
+            for (n in notes) {
+                val text = sanitize(n.text)
                 if (text.isEmpty()) continue
-                val scope = scopeRaw.ifBlank { pkg.trim().ifBlank { SCOPE_GLOBAL } }
+                val scope = n.scope.ifBlank { pkg.trim().ifBlank { SCOPE_GLOBAL } }
+                val cat = n.cat.ifBlank { MemoryCategory.classify(text) }
                 val key = norm(text)
                 val idx = list.indexOfFirst { it.scope == scope && norm(it.text) == key }
                 if (idx >= 0) {
@@ -230,11 +306,12 @@ object MemoryStore {
                     list[idx] = old.copy(
                         hits = hits,
                         updatedAt = now,
-                        ep = old.ep.ifBlank { episode }
+                        ep = old.ep.ifBlank { episode },
+                        cat = old.cat.ifBlank { cat }
                     )
                     touched++
                 } else {
-                    list.add(Entry(scope, text, 1, now, episode))
+                    list.add(Entry(scope, text, 1, now, episode, cat))
                     touched++
                 }
             }
@@ -278,11 +355,197 @@ object MemoryStore {
 
     fun clear(ctx: Context) {
         synchronized(lock) {
+            MemoryBackup.snapshot(ctx, "memory")
             runCatching { file(ctx).delete() }
         }
     }
 
     fun count(ctx: Context): Int = load(ctx).size
+
+    // ---------------- 记忆中心：逐条编辑 ----------------
+
+    /**
+     * 手动新增一条。写前自动备份 memory.jsonl。
+     * @return false 表示内容太短，或同作用域已有同一条
+     */
+    fun add(ctx: Context, scope: String, text: String, cat: String): Boolean {
+        val body = cleanText(text) ?: return false
+        val s = scope.trim().ifBlank { SCOPE_GLOBAL }
+        val c = resolveCat(ctx, body, cat)
+        synchronized(lock) {
+            val list = load(ctx).toMutableList()
+            val key = norm(body)
+            if (list.any { it.scope == s && norm(it.text) == key }) return false
+            MemoryBackup.snapshot(ctx, "memory")
+            val now = System.currentTimeMillis()
+            list.add(Entry(s, body, 1, now, "", c))
+            saveAll(ctx, trim(list, now))
+            return true
+        }
+    }
+
+    /**
+     * 逐条修改。改作用范围 / 内容后撞上已有条目时自动合并：
+     * hits 取大、cat 用新分类、删掉旧条目。
+     */
+    fun update(
+        ctx: Context,
+        scope: String,
+        oldText: String,
+        newScope: String,
+        newText: String,
+        newCat: String
+    ): UpdateResult {
+        val oldScope = scope.trim().ifBlank { SCOPE_GLOBAL }
+        val oldKey = norm(oldText)
+        if (oldKey.isEmpty()) return UpdateResult(false, false, "没找到这条记忆")
+        val body = cleanText(newText) ?: return UpdateResult(false, false, "内容至少 2 个字")
+        val newKey = norm(body)
+        val requestedCat = newCat.trim()
+        val resolvedCat = if (requestedCat.isEmpty()) "" else resolveCat(ctx, body, requestedCat)
+        synchronized(lock) {
+            val list = load(ctx).toMutableList()
+            val idx = list.indexOfFirst { it.scope == oldScope && norm(it.text) == oldKey }
+            if (idx < 0) return UpdateResult(false, false, "没找到这条记忆")
+            val old = list[idx]
+            val targetScope = newScope.trim().ifBlank { oldScope }
+            val clash = list.indexOfFirst {
+                it.scope == targetScope && norm(it.text) == newKey
+            }
+            MemoryBackup.snapshot(ctx, "memory")
+            val now = System.currentTimeMillis()
+            if (clash >= 0 && clash != idx) {
+                val hit = list[clash]
+                list[clash] = hit.copy(
+                    hits = maxOf(hit.hits, old.hits),
+                    updatedAt = now,
+                    ep = hit.ep.ifBlank { old.ep },
+                    cat = if (resolvedCat.isNotEmpty()) resolvedCat else hit.cat
+                )
+                list.removeAt(idx)
+                saveAll(ctx, trim(list, now))
+                return UpdateResult(true, true, "和已有的「" + hit.text + "」合并了")
+            }
+            list[idx] = old.copy(
+                scope = targetScope,
+                text = body,
+                updatedAt = now,
+                cat = when {
+                    resolvedCat.isNotEmpty() -> resolvedCat
+                    old.cat.isNotEmpty() -> old.cat
+                    else -> MemoryCategory.classify(body)
+                }
+            )
+            saveAll(ctx, trim(list, now))
+            return UpdateResult(true, false, "已保存")
+        }
+    }
+
+    /** 删除一条 */
+    fun delete(ctx: Context, scope: String, text: String): Boolean {
+        val s = scope.trim().ifBlank { SCOPE_GLOBAL }
+        val key = norm(text)
+        if (key.isEmpty()) return false
+        synchronized(lock) {
+            val list = load(ctx).toMutableList()
+            val idx = list.indexOfFirst { it.scope == s && norm(it.text) == key }
+            if (idx < 0) return false
+            MemoryBackup.snapshot(ctx, "memory")
+            val now = System.currentTimeMillis()
+            list.removeAt(idx)
+            saveAll(ctx, trim(list, now))
+            return true
+        }
+    }
+
+    /** 人工校正印证次数（1 假设 / 2 观察 / 3 及以上已验证） */
+    fun setHits(ctx: Context, scope: String, text: String, hits: Int): Boolean {
+        val s = scope.trim().ifBlank { SCOPE_GLOBAL }
+        val key = norm(text)
+        if (key.isEmpty()) return false
+        synchronized(lock) {
+            val list = load(ctx).toMutableList()
+            val idx = list.indexOfFirst { it.scope == s && norm(it.text) == key }
+            if (idx < 0) return false
+            MemoryBackup.snapshot(ctx, "memory")
+            val now = System.currentTimeMillis()
+            list[idx] = list[idx].copy(
+                hits = hits.coerceIn(1, MAX_HITS),
+                updatedAt = now
+            )
+            saveAll(ctx, trim(list, now))
+            return true
+        }
+    }
+
+    /** 改分类；cat 为空则按规则重新归类 */
+    fun setCategory(ctx: Context, scope: String, text: String, cat: String): Boolean {
+        val s = scope.trim().ifBlank { SCOPE_GLOBAL }
+        val key = norm(text)
+        if (key.isEmpty()) return false
+        val c = resolveCat(ctx, text, cat)
+        synchronized(lock) {
+            val list = load(ctx).toMutableList()
+            val idx = list.indexOfFirst { it.scope == s && norm(it.text) == key }
+            if (idx < 0) return false
+            MemoryBackup.snapshot(ctx, "memory")
+            val now = System.currentTimeMillis()
+            list[idx] = list[idx].copy(cat = c, updatedAt = now)
+            saveAll(ctx, trim(list, now))
+            return true
+        }
+    }
+
+    fun stats(ctx: Context): Stats {
+        val list = load(ctx)
+        var verified = 0
+        var observed = 0
+        var assumed = 0
+        for (e in list) {
+            when (e.level) {
+                "verified" -> verified++
+                "observed" -> observed++
+                else -> assumed++
+            }
+        }
+        return Stats(list.size, verified, observed, assumed)
+    }
+
+    /** 每个分类的条数，按条数从多到少 */
+    fun categoryStats(ctx: Context): List<Pair<String, Int>> {
+        val counts = HashMap<String, Int>()
+        for (e in load(ctx)) {
+            val c = e.cat.ifBlank { MemoryCategory.classify(e.text) }
+            counts[c] = (counts[c] ?: 0) + 1
+        }
+        return counts.entries
+            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+            .map { it.key to it.value }
+    }
+
+    /** 某局任务写下的记忆（记忆中心按来源筛选用） */
+    fun findByEpisode(ctx: Context, ep: String): List<Entry> {
+        val id = ep.trim()
+        if (id.isEmpty()) return emptyList()
+        return load(ctx)
+            .filter { it.ep == id }
+            .sortedWith(compareByDescending<Entry> { it.hits }.thenByDescending { it.updatedAt })
+    }
+
+    private fun cleanText(raw: String): String? {
+        val t = raw.trim().replace('\n', ' ').trim()
+        if (t.length < 2) return null
+        return t.take(TEXT_LIMIT)
+    }
+
+    /** cat 可能是种子 id、中文名或分类表 id；空则按规则归类 */
+    private fun resolveCat(ctx: Context, text: String, cat: String): String {
+        val c = cat.trim()
+        if (c.isEmpty()) return MemoryCategory.classify(text)
+        MemoryCategory.fromName(c)?.let { return it }
+        CategoryStore.find(ctx, c)?.let { return it.id }
+        return MemoryCategory.classify(text)
+    }
 
     // ---------------- 手工编辑 ----------------
 
@@ -326,10 +589,12 @@ object MemoryStore {
                         text = body,
                         hits = prev?.hits ?: 1,
                         updatedAt = prev?.updatedAt ?: now,
-                        ep = prev?.ep ?: ""
+                        ep = prev?.ep ?: "",
+                        cat = prev?.cat ?: MemoryCategory.classify(body)
                     )
                 )
             }
+            MemoryBackup.snapshot(ctx, "memory")
             saveAll(ctx, trim(out, now))
             return out.size
         }
@@ -346,6 +611,7 @@ object MemoryStore {
             o.put("hits", e.hits)
             o.put("level", e.level)
             o.put("updatedAt", e.updatedAt)
+            o.put("cat", e.cat)
             arr.put(o)
         }
         val root = JSONObject()
@@ -366,7 +632,7 @@ object MemoryStore {
         } else {
             list.joinToString("\n") { e ->
                 val scopeTag = if (e.scope == SCOPE_GLOBAL) "通用" else e.scope
-                "- ${levelTag(e.level)} [$scopeTag] ${e.text}"
+                "- ${levelTag(e.level)} [$scopeTag] [${catLabel(ctx, e.cat)}] ${e.text}"
             }
         }
         return "# WhaleHand 设备记忆\n" +
@@ -398,7 +664,8 @@ object MemoryStore {
                         text = t.take(TEXT_LIMIT),
                         hits = o.optInt("hits", 1).coerceIn(1, MAX_HITS),
                         updatedAt = System.currentTimeMillis(),
-                        ep = ""
+                        ep = "",
+                        cat = o.optString("cat").ifBlank { MemoryCategory.classify(t) }
                     )
                 )
             }
@@ -419,7 +686,14 @@ object MemoryStore {
                 }
                 if (t.length >= 2) {
                     incoming.add(
-                        Entry(SCOPE_GLOBAL, t.take(TEXT_LIMIT), hits, System.currentTimeMillis(), "")
+                        Entry(
+                            SCOPE_GLOBAL,
+                            t.take(TEXT_LIMIT),
+                            hits,
+                            System.currentTimeMillis(),
+                            "",
+                            MemoryCategory.classify(t)
+                        )
                     )
                 }
             }
@@ -429,6 +703,7 @@ object MemoryStore {
 
         synchronized(lock) {
             val now = System.currentTimeMillis()
+            MemoryBackup.snapshot(ctx, "memory")
             if (mode == IMPORT_REPLACE) {
                 saveAll(ctx, trim(incoming, now))
                 return incoming.size

@@ -1,6 +1,12 @@
-# 复制本文件为 release.properties，填入你自己的签名信息。
-# release.properties 与 release.keystore 已被 .gitignore 忽略，永远不要提交。
-# 没有这个文件时，release 构建会跳过签名（assembleRelease 产出未签名 APK），debug 构建不受影响。
+# 使用版（prod flavor）的签名材料，本地放在工程根目录，文件名固定为 release.properties。
+# release.properties 与 *.keystore 已被 .gitignore 忽略，永远不要提交。
+# 不填也能构建，只是 prod 产物未签名（不能直接分发）。
+#
+# 自己生成正式钥匙（示例）：
+#   keytool -genkeypair -v -keystore release.keystore -alias whalehand \
+#     -keyalg RSA -keysize 2048 -validity 10000 \
+#     -storepass <你的密码> -keypass <你的密码> -dname "CN=WhaleHand"
+#
 storeFile=release.keystore
 storePassword=
 keyAlias=

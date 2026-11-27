@@ -30,6 +30,8 @@ object SkillStore {
     private const val PROMOTE_COUNT = 3
     private const val MAX_SKILLS = 30
 
+    private val lock = Any()
+
     private fun file(ctx: Context) = File(ctx.filesDir, "skills.json")
 
     // ---------------- 读取 ----------------
@@ -57,6 +59,9 @@ object SkillStore {
             }
         }.getOrDefault(emptyList())
     }
+
+    /** 全部技能（记忆中心技能库页签用） */
+    fun list(ctx: Context): List<Skill> = loadSkills(ctx)
 
     private fun saveSkills(ctx: Context, list: List<Skill>) {
         runCatching {
@@ -151,7 +156,40 @@ object SkillStore {
             .take(4)
     }
 
+    /** 改关键词（记忆中心技能弹层）；写前自动备份 skills.json */
+    fun updateKeywords(ctx: Context, id: String, keywords: List<String>): Boolean {
+        val clean = keywords.map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(6)
+        synchronized(lock) {
+            val list = loadSkills(ctx).toMutableList()
+            val idx = list.indexOfFirst { it.id == id }
+            if (idx < 0) return false
+            MemoryBackup.snapshot(ctx, "skills")
+            list[idx] = list[idx].copy(keywords = clean)
+            saveSkills(ctx, list)
+            return true
+        }
+    }
+
+    /** 删除一条技能；写前自动备份 */
+    fun delete(ctx: Context, id: String): Boolean {
+        synchronized(lock) {
+            val list = loadSkills(ctx).toMutableList()
+            val idx = list.indexOfFirst { it.id == id }
+            if (idx < 0) return false
+            MemoryBackup.snapshot(ctx, "skills")
+            list.removeAt(idx)
+            saveSkills(ctx, list)
+            return true
+        }
+    }
+
     fun clear(ctx: Context) {
-        runCatching { file(ctx).delete() }
+        synchronized(lock) {
+            MemoryBackup.snapshot(ctx, "skills")
+            runCatching { file(ctx).delete() }
+        }
     }
 }

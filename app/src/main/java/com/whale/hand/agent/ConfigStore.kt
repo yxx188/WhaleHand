@@ -81,6 +81,12 @@ object ConfigStore {
         root.put("floatingInput", AgentConfig.floatingInput)
         root.put("recordEpisodes", AgentConfig.recordEpisodes)
 
+        // 记忆中心：注入口径与过程记录保留期（JSON 名与 SharedPreferences key 同名）
+        root.put("memory_task_limit", AgentConfig.memoryTaskLimit)
+        root.put("memory_chat_limit", AgentConfig.memoryChatLimit)
+        root.put("memory_show_level", AgentConfig.memoryShowLevel)
+        root.put("episode_keep_days", AgentConfig.episodeKeepDays)
+
         val rules = JSONArray()
         for (p in AppRules.blocked) rules.put(p)
         root.put("blocked", rules)
@@ -160,6 +166,36 @@ object ConfigStore {
 
         if (o.has("recordEpisodes")) {
             AgentConfig.recordEpisodes = o.optBoolean("recordEpisodes", AgentConfig.recordEpisodes)
+            n++
+        }
+
+        // 兼容两种写法：memory_task_limit 与 memoryTaskLimit，都认
+        if (o.has("memory_task_limit") || o.has("memoryTaskLimit")) {
+            AgentConfig.memoryTaskLimit = o.optInt(
+                "memory_task_limit",
+                o.optInt("memoryTaskLimit", AgentConfig.memoryTaskLimit)
+            )
+            n++
+        }
+        if (o.has("memory_chat_limit") || o.has("memoryChatLimit")) {
+            AgentConfig.memoryChatLimit = o.optInt(
+                "memory_chat_limit",
+                o.optInt("memoryChatLimit", AgentConfig.memoryChatLimit)
+            )
+            n++
+        }
+        if (o.has("memory_show_level") || o.has("memoryShowLevel")) {
+            AgentConfig.memoryShowLevel = o.optBoolean(
+                "memory_show_level",
+                o.optBoolean("memoryShowLevel", AgentConfig.memoryShowLevel)
+            )
+            n++
+        }
+        if (o.has("episode_keep_days") || o.has("episodeKeepDays")) {
+            AgentConfig.episodeKeepDays = o.optInt(
+                "episode_keep_days",
+                o.optInt("episodeKeepDays", AgentConfig.episodeKeepDays)
+            )
             n++
         }
         val arr = o.optJSONArray("blocked")
