@@ -5,7 +5,6 @@ import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** 一个模型档案：替换原来「只能存一套模型配置」的单配置文件模型 */
 data class ModelProfile(
     val id: String,
     val name: String,
@@ -13,29 +12,21 @@ data class ModelProfile(
     val apiKey: String,
     val model: String,
     val kind: String = KIND_TEXT,
-    /** 思考强度原生支持方式：none / deepseek（thinking.type）/ effort（reasoning_effort） */
     val thinkingMode: String = THINK_NONE,
-    /** 自定义原生参数（JSON 字符串，暂不使用，留给以后扩展） */
     val nativeParams: String = "",
-    /** 该模型默认档位 0..4：轻度/标准/深度/pro/ultra */
     val defaultEffort: Int = 1,
-    /** 上次使用的档位，-1 = 跟随默认 */
     val lastEffort: Int = -1
 ) {
     companion object {
         const val KIND_TEXT = "text"
         const val KIND_VISION = "vision"
+        const val KIND_SMALL = "small"
         const val THINK_NONE = "none"
         const val THINK_DEEPSEEK = "deepseek"
         const val THINK_EFFORT = "effort"
     }
 }
 
-/**
- * 模型档案仓库：SharedPreferences 里存一个 JSON 列表 + currentId。
- * 首次启动会把旧的单模型配置（whale_config 里的 api_url / api_key / model）迁成「默认模型」档案，
- * 视觉外挂配置也迁成一个 kind=vision 的档案，不让用户重填。
- */
 object ModelStore {
 
     private const val PREF = "whale_models"
@@ -135,15 +126,77 @@ object ModelStore {
         put("lastEffort", p.lastEffort)
     }
 
-    // ---------------- 查询 ----------------
-
     fun profiles(): List<ModelProfile> = cache.toList()
 
     fun textProfiles(): List<ModelProfile> =
-        cache.filter { it.kind != ModelProfile.KIND_VISION }
+        cache.filter { it.kind != ModelProfile.KIND_VISION && it.kind != ModelProfile.KIND_SMALL }
 
     fun visionProfiles(): List<ModelProfile> =
         cache.filter { it.kind == ModelProfile.KIND_VISION }
+
+    fun activeVisionProfile(): ModelProfile? {
+        if (!::sp.isInitialized) return null
+        fun complete(p: ModelProfile): Boolean =
+            p.kind == ModelProfile.KIND_VISION &&
+                p.apiUrl.isNotBlank() && p.apiKey.isNotBlank() && p.model.isNotBlank()
+        get(currentId)?.let { if (complete(it)) return it }
+        return visionProfiles().firstOrNull { complete(it) }
+    }
+
+    fun upsertVision(apiUrl: String, apiKey: String, model: String): ModelProfile? {
+        if (!::sp.isInitialized) return null
+        val base = activeVisionProfile()
+            ?: visionProfiles().firstOrNull()
+            ?: ModelProfile(
+                id = newId(),
+                name = "视觉外挂",
+                apiUrl = apiUrl,
+                apiKey = apiKey,
+                model = model,
+                kind = ModelProfile.KIND_VISION,
+                thinkingMode = ModelProfile.THINK_NONE
+            )
+        val p = base.copy(apiUrl = apiUrl, apiKey = apiKey, model = model)
+        upsert(p)
+        if (currentId == p.id) {
+            currentId = textProfiles().firstOrNull()?.id ?: ""
+            save()
+        }
+        return p
+    }
+
+    fun smallProfiles(): List<ModelProfile> =
+        cache.filter { it.kind == ModelProfile.KIND_SMALL }
+
+    fun activeSmallProfile(): ModelProfile? {
+        if (!::sp.isInitialized) return null
+        fun complete(p: ModelProfile): Boolean =
+            p.kind == ModelProfile.KIND_SMALL &&
+                p.apiUrl.isNotBlank() && p.apiKey.isNotBlank() && p.model.isNotBlank()
+        return smallProfiles().firstOrNull { complete(it) }
+    }
+
+    fun upsertSmall(apiUrl: String, apiKey: String, model: String): ModelProfile? {
+        if (!::sp.isInitialized) return null
+        val base = activeSmallProfile()
+            ?: smallProfiles().firstOrNull()
+            ?: ModelProfile(
+                id = newId(),
+                name = "小模型",
+                apiUrl = apiUrl,
+                apiKey = apiKey,
+                model = model,
+                kind = ModelProfile.KIND_SMALL,
+                thinkingMode = ModelProfile.THINK_NONE
+            )
+        val p = base.copy(apiUrl = apiUrl, apiKey = apiKey, model = model)
+        upsert(p)
+        if (currentId == p.id) {
+            currentId = textProfiles().firstOrNull()?.id ?: ""
+            save()
+        }
+        return p
+    }
 
     fun get(id: String): ModelProfile? = cache.firstOrNull { it.id == id }
 
@@ -161,7 +214,32 @@ object ModelStore {
         }
     }
 
-    // ---------------- 修改 ----------------
+    fun upsertCurrent(
+        apiUrl: String? = null,
+        apiKey: String? = null,
+        model: String? = null
+    ): Boolean {
+        if (!::sp.isInitialized) return false
+        val cur = current()?.takeIf { it.kind != ModelProfile.KIND_VISION }
+            ?: textProfiles().firstOrNull()
+            ?: ModelProfile(
+                id = "p_default",
+                name = "默认模型",
+                apiUrl = apiUrl ?: "https://api.deepseek.com/chat/completions",
+                apiKey = apiKey.orEmpty(),
+                model = model ?: "deepseek-chat",
+                kind = ModelProfile.KIND_TEXT,
+                thinkingMode = ModelProfile.THINK_DEEPSEEK
+            )
+        val p = cur.copy(
+            apiUrl = apiUrl ?: cur.apiUrl,
+            apiKey = apiKey ?: cur.apiKey,
+            model = model ?: cur.model
+        )
+        upsert(p)
+        if (current()?.kind == ModelProfile.KIND_VISION) setCurrent(p.id)
+        return true
+    }
 
     fun newId(): String = "p_" + System.currentTimeMillis()
 
@@ -172,7 +250,6 @@ object ModelStore {
         save()
     }
 
-    /** 至少保留一个文本模型；删当前模型会自动切到第一个 */
     fun delete(id: String): Boolean {
         val target = get(id) ?: return false
         if (target.kind != ModelProfile.KIND_VISION && textProfiles().size <= 1) return false
@@ -186,9 +263,6 @@ object ModelStore {
 
     fun ensureAtLeastOne(): Boolean = textProfiles().isNotEmpty()
 
-    // ---------------- 思考强度 ----------------
-
-    /** 该模型应使用的档位：上次用过就用上次的，否则用默认档 */
     fun effortFor(id: String, fallback: Int = 1): Int {
         val p = get(id) ?: return fallback
         return if (p.lastEffort in 0..4) p.lastEffort else p.defaultEffort.coerceIn(0, 4)

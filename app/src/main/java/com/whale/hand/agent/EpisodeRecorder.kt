@@ -1,6 +1,7 @@
 package com.whale.hand.agent
 
 import android.content.Context
+import android.util.Log
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
@@ -8,11 +9,6 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-/**
- * 任务过程记录：每个任务一行 start、每步一行 step、结尾一行 end。
- * 文件位置：filesDir/episodes/yyyyMMdd.jsonl
- * V1.2 只负责记录，V1.3 用它做回放、评估、案例生成。
- */
 object EpisodeRecorder {
 
     private val lock = Any()
@@ -23,10 +19,10 @@ object EpisodeRecorder {
     private var doneWhen: String = ""
     private var stepCount: Int = 0
 
+    private const val TAG = "EpisodeRecorder"
     private const val DAY_MS = 24L * 60L * 60L * 1000L
     private const val TRASH_KEEP_DAYS = 7
 
-    /** 一局过程记录的摘要（记忆中心列表用） */
     data class EpisodeSummary(
         val ep: String,
         val goal: String,
@@ -39,25 +35,26 @@ object EpisodeRecorder {
         val ended: Boolean
     )
 
-    /** 过程记录的占用统计 */
     data class EpisodeStats(val days: Int, val episodes: Int, val bytes: Long)
 
     fun start(ctx: Context, goal: String, doneWhen: String) {
         if (!AgentConfig.recordEpisodes) return
 
-        episodeId = "ep_" + System.currentTimeMillis()
-        startedAt = System.currentTimeMillis()
-        this.goal = goal
-        this.doneWhen = doneWhen
-        stepCount = 0
+        synchronized(lock) {
+            episodeId = "ep_" + System.currentTimeMillis()
+            startedAt = System.currentTimeMillis()
+            this.goal = goal
+            this.doneWhen = doneWhen
+            stepCount = 0
 
-        append(ctx, JSONObject().apply {
-            put("ep", episodeId)
-            put("ts", startedAt)
-            put("type", "start")
-            put("goal", goal)
-            put("doneWhen", doneWhen)
-        })
+            append(ctx, JSONObject().apply {
+                put("ep", episodeId)
+                put("ts", startedAt)
+                put("type", "start")
+                put("goal", goal)
+                put("doneWhen", doneWhen)
+            })
+        }
     }
 
     fun step(
@@ -71,24 +68,23 @@ object EpisodeRecorder {
     ) {
         if (!AgentConfig.recordEpisodes) return
 
-        stepCount = step
-        append(ctx, JSONObject().apply {
-            put("ep", episodeId)
-            put("ts", System.currentTimeMillis())
-            put("type", "step")
-            put("step", step)
-            put("pkg", pkg)
-            put("tree", tree.replace("\n", " ").take(200))
-            put("action", action)
-            put("result", result)
-            put("ms", durationMs)
-        })
+        synchronized(lock) {
+            if (episodeId.isBlank()) return
+            stepCount = step
+            append(ctx, JSONObject().apply {
+                put("ep", episodeId)
+                put("ts", System.currentTimeMillis())
+                put("type", "step")
+                put("step", step)
+                put("pkg", pkg)
+                put("tree", tree.replace("\n", " ").take(200))
+                put("action", action)
+                put("result", result)
+                put("ms", durationMs)
+            })
+        }
     }
 
-    /**
-     * @param success 兼容旧字段，仍写入
-     * @param exitReason V1.3 枚举值；空则由 success 推导
-     */
     fun finish(
         ctx: Context,
         success: Boolean,
@@ -97,32 +93,29 @@ object EpisodeRecorder {
     ) {
         if (!AgentConfig.recordEpisodes) return
 
-        val er = exitReason.ifBlank { if (success) "done" else "unknown" }
-        val end = System.currentTimeMillis()
-        append(ctx, JSONObject().apply {
-            put("ep", episodeId)
-            put("ts", end)
-            put("type", "end")
-            put("goal", goal)
-            put("doneWhen", doneWhen)
-            put("success", success)
-            put("exitReason", er)
-            put("reason", reason)
-            put("steps", stepCount)
-            put("startedAt", startedAt)
-            put("endedAt", end)
-        })
-        episodeId = ""
+        synchronized(lock) {
+            if (episodeId.isBlank()) return
+            val er = exitReason.ifBlank { if (success) "done" else "unknown" }
+            val end = System.currentTimeMillis()
+            append(ctx, JSONObject().apply {
+                put("ep", episodeId)
+                put("ts", end)
+                put("type", "end")
+                put("goal", goal)
+                put("doneWhen", doneWhen)
+                put("success", success)
+                put("exitReason", er)
+                put("reason", reason)
+                put("steps", stepCount)
+                put("startedAt", startedAt)
+                put("endedAt", end)
+            })
+            episodeId = ""
+        }
     }
 
-    /** 给 V1.3 用 */
-    fun currentEpisodeId(): String = episodeId
+    fun currentEpisodeId(): String = synchronized(lock) { episodeId }
 
-    /**
-     * 按 epId 读取一整局的记录。
-     * 不猜日期：扫 episodes/ 最近 3 个文件按 ep 匹配，天然兼容跨零点任务。
-     * 只读盘，不碰任何单例字段，可安全在子线程调用。
-     */
     fun loadEpisode(ctx: Context, epId: String): List<JSONObject> {
         if (epId.isBlank()) return emptyList()
 
@@ -150,16 +143,10 @@ object EpisodeRecorder {
         return out
     }
 
-    // ---------------- 记忆中心：过程记录管理 ----------------
-
     private fun episodesDir(ctx: Context) = File(ctx.filesDir, "episodes")
 
     private fun trashDir(ctx: Context) = File(ctx.filesDir, "episodes_trash")
 
-    /**
-     * 列出全部过程记录，新的在前。
-     * 一行坏了跳过；start 与 end 可能落在相邻两天的文件里，这里按 ep 合并。
-     */
     fun list(ctx: Context): List<EpisodeSummary> {
         val dir = episodesDir(ctx)
         if (!dir.isDirectory) return emptyList()
@@ -180,7 +167,6 @@ object EpisodeRecorder {
                     val ts = o.optLong("ts", 0L)
                     when (o.optString("type")) {
                         "start" -> {
-                            // 跨零点时 end 可能先被读到，这里不覆盖 ended
                             if (row.goal.isBlank()) row.goal = o.optString("goal")
                             if (row.startAt == 0L) row.startAt = ts
                         }
@@ -208,7 +194,6 @@ object EpisodeRecorder {
         return rows.values.map { it.toSummary() }.sortedByDescending { it.startAt }
     }
 
-    /** 过程记录占用：日期文件个数 / 局数 / 总字节 */
     fun stats(ctx: Context): EpisodeStats {
         val files = episodesDir(ctx)
             .listFiles { f -> f.isFile && f.name.endsWith(".jsonl") }
@@ -218,9 +203,6 @@ object EpisodeRecorder {
         return EpisodeStats(files.size, list(ctx).size, bytes)
     }
 
-    /**
-     * 删除一局：先把当日文件快照到 memory_backup，再重写该文件剔除此 ep 的行。
-     */
     fun delete(ctx: Context, epId: String): Boolean {
         val id = epId.trim()
         if (id.isBlank()) return false
@@ -240,8 +222,10 @@ object EpisodeRecorder {
                     val o = runCatching { JSONObject(line.trim()) }.getOrNull()
                     o != null && o.optString("ep") == id
                 }
-                runCatching {
-                    if (kept.isEmpty()) f.delete() else f.writeText(kept.joinToString("\n") + "\n")
+                if (kept.isEmpty()) {
+                    if (!f.delete() && f.exists()) Log.e(TAG, "过程记录删除失败：${f.name}")
+                } else {
+                    writeAtomically(f, kept.joinToString("\n") + "\n")
                 }
                 changed = true
             }
@@ -249,10 +233,6 @@ object EpisodeRecorder {
         }
     }
 
-    /**
-     * 清理：keepDays=0 不清理；>0 把早于保留期的日期文件移到回收站，
-     * 回收站里超过 7 天的彻底删。返回移动的文件数。
-     */
     fun prune(ctx: Context, keepDays: Int): Int {
         synchronized(lock) {
             purgeTrash(ctx, TRASH_KEEP_DAYS * DAY_MS)
@@ -286,7 +266,6 @@ object EpisodeRecorder {
         }
     }
 
-    /** 回收站占用：文件数 + 字节数 */
     fun trashStats(ctx: Context): Pair<Int, Long> {
         val d = trashDir(ctx)
         if (!d.isDirectory) return 0 to 0L
@@ -296,7 +275,6 @@ object EpisodeRecorder {
         return files.size to bytes
     }
 
-    /** 清空回收站 */
     fun clearTrash(ctx: Context) {
         synchronized(lock) {
             val d = trashDir(ctx)
@@ -305,7 +283,6 @@ object EpisodeRecorder {
         }
     }
 
-    /** 导出的过程记录全文：episodes + cases.json + skills.json（沿用原数据设置页的格式） */
     fun exportAllText(ctx: Context): String {
         val sb = StringBuilder()
         sb.appendLine("# WhaleHand 过程记录")
@@ -334,10 +311,6 @@ object EpisodeRecorder {
         return sb.toString()
     }
 
-    /**
-     * 一局过程记录的可读全文：目标 → 每步「第 N 步 动作 → 结果」→ 结束原因。
-     * 记忆中心详情弹层按行展示 / 复制用。
-     */
     fun rawEpisodeText(ctx: Context, epId: String): String {
         val events = loadEpisode(ctx, epId)
         if (events.isEmpty()) return ""
@@ -383,7 +356,6 @@ object EpisodeRecorder {
         return sb.toString().trim()
     }
 
-    /** 回收站里超过 maxAgeMs 的文件彻底删 */
     private fun purgeTrash(ctx: Context, maxAgeMs: Long) {
         val d = trashDir(ctx)
         if (!d.isDirectory) return
@@ -393,7 +365,6 @@ object EpisodeRecorder {
         }
     }
 
-    /** 当天 0 点 */
     private fun startOfToday(ms: Long): Long {
         val c = Calendar.getInstance()
         c.timeInMillis = ms
@@ -404,7 +375,6 @@ object EpisodeRecorder {
         return c.timeInMillis
     }
 
-    /** 从 yyyyMMdd 文件名算当天 0 点；文件名不可靠时退回 mtime */
     private fun dayOf(file: File): Long? {
         val name = file.name.substringBefore('.')
         if (name.length == 8) {
@@ -441,11 +411,32 @@ object EpisodeRecorder {
 
     private fun append(ctx: Context, obj: JSONObject) {
         synchronized(lock) {
-            runCatching {
+            try {
                 val dir = File(ctx.filesDir, "episodes").apply { mkdirs() }
                 val name = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
                 File(dir, "$name.jsonl").appendText(obj.toString() + "\n")
+            } catch (e: Exception) {
+                Log.e(TAG, "过程记录写入失败：${e.message}", e)
             }
+        }
+    }
+
+    private fun writeAtomically(dst: File, text: String): Boolean {
+        val tmp = File(dst.parentFile, dst.name + ".tmp")
+        return try {
+            tmp.writeText(text)
+            if (tmp.renameTo(dst)) {
+                true
+            } else {
+                Log.w(TAG, "过程记录 rename 失败，回退直接写：${dst.name}")
+                dst.writeText(text)
+                runCatching { tmp.delete() }
+                true
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "过程记录重写失败：${dst.name}，${e.message}", e)
+            runCatching { tmp.delete() }
+            false
         }
     }
 }

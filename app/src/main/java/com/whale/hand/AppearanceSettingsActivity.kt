@@ -12,10 +12,6 @@ import com.google.android.material.card.MaterialCardView
 import com.whale.hand.agent.AgentConfig
 import com.whale.hand.databinding.ActivityAppearanceSettingsBinding
 
-/**
- * 外观与主题：三张主题卡（跟随系统 / 浅色 / 深色）+ 原「预览样式与颜色」。
- * 主题立即生效（AppCompat 会重建页面）；预览样式与颜色在下次点击前生效。
- */
 class AppearanceSettingsActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityAppearanceSettingsBinding

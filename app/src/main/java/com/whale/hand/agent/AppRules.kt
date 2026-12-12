@@ -3,18 +3,17 @@ package com.whale.hand.agent
 import android.content.Context
 import android.content.SharedPreferences
 
-/** 应用黑白名单：命中即停止任务 */
 object AppRules {
 
     private const val PREF = "app_rules"
     private lateinit var sp: SharedPreferences
 
     private val defaultBlocked = setOf(
-        "com.eg.android.AlipayGphone",   // 支付宝
-        "com.unionpay",                  // 云闪付
+        "com.eg.android.AlipayGphone",
+        "com.unionpay",
         "com.icbc", "com.ccb", "com.abchina", "com.bankcomm",
         "com.cmbchina", "com.chinamworld.main", "com.spdb",
-        "com.tencent.androidqqmail"      // 示例，可在界面里删
+        "com.tencent.androidqqmail"
     )
 
     fun init(context: Context) {

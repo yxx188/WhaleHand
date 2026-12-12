@@ -18,22 +18,15 @@ data class Action(
     val memory: String = "",
     val plan: String = "",
     val remember: String = "",
-    /** done 时引用的屏幕原文，不超过 20 字 */
     val evidence: String = "",
-    /** 仅 scroll / swipe 生效，范围 1 到 5 */
     val repeat: Int = 1,
-    /** 需要用户介入时显示在悬浮条上的一句话，不超过 20 字 */
-    val askUser: String = ""
+    val askUser: String = "",
+    val expect: String = "",
+    val est: Int = 0
 )
 
 object LlmClient {
 
-    // ---------------- 决策 ----------------
-
-    /**
-     * jpeg 参数目前恒为 null（视觉已改走 VisionClient）。
-     * 删除它需要同步改 AgentLoop 的调用，留到 V1.4 清理。
-     */
     fun decide(
         goal: String,
         history: String,
@@ -41,7 +34,9 @@ object LlmClient {
         jpeg: ByteArray?,
         screenDesc: String? = null,
         feedback: String? = null,
-        reflecting: Boolean = false
+        reflecting: Boolean = false,
+        profile: ModelProfile? = null,
+        pageSummary: String? = null
     ): Action {
         val visionBlock = if (screenDesc.isNullOrBlank()) "" else
             "视觉外挂对截图的描述（可能不准，以控件清单为准）：\n$screenDesc\n\n"
@@ -80,16 +75,20 @@ $history
 上一步动作的结果（重要）：
 ${feedback ?: "（第一步，还没有上一步）"}
 
-当前屏幕控件清单（id / 类型 / 文字 / 中心坐标 / 大小）：
-$tree
+当前屏幕控件清单（id / 操作类型 / 控件类型 / 层级 / 文字 / 中心坐标 / 大小）：
+控件类型简称：B=按钮 T=文字 I=图标 L=列表/滚动 C=开关/复选框 E=输入框 W=网页；d后数字=层级深度（越深越靠内）。
+${if (pageSummary.isNullOrBlank()) "" else pageSummary + "\n"}$tree
 
 ${visionBlock}Rules:
 - 只输出一个 JSON，不要 markdown，不要解释。
+- **只能点击 [TAP]/[INPUT] 节点；[TEXT] 节点只是文字参考，点了通常没有效果，禁止把 [TEXT] 当点击目标。** 不确定该点哪个时，优先找文字匹配的 [TAP]，找不到就 scroll/back 试探或看视觉描述。
+- 每步先根据「页面摘要」判断当前页面类型（列表页/详情页/表单页/设置页/未知）。未知页面不要凭文字乱点，先 scroll 或 back 探索结构。
 - 必须包含 thought（你的分析）、memory（本次记忆）、plan（接下来 1~3 步）、action。
 - 如果上一步没让界面变化，先判断是"没点中"还是"应用在加载"，再决定 wait / 换元素 / 换路径，不要无脑重复。
 - 同一动作反复失败时，把 tapMode 从 node 换成 coord，或者换一条完全不同的路径。
 - 如果目标要求在"当前页面"操作，不要回桌面、不要切换应用，直接在当前界面执行。
 - 如果当前不在目标应用里，先用 home 回桌面，再从桌面或全局搜索进入目标应用。
+- 这个任务已经从聊天页发起、正在执行中：如果当前屏幕是 WhaleHand 自己（com.whale.hand / com.whale.hand.dev），不要点「开始执行」「发送」「运行」之类的按钮，直接 home 回桌面去操作目标应用。
 - 如果"当前屏幕信息"里的可读文字节点数很少（H5、游戏、图片页），说明控件树不可靠，请以视觉描述为准。
 - 只有当"完成判定"确实满足时才输出 done；满足最小条件就立即结束，不要为了"多确认几个"而延长任务。
 - 完成判定里的每条都必须是屏幕上能直接看到的证据；不能写"应该正在播放""可能已加载"这类推测。
@@ -106,9 +105,10 @@ ${visionBlock}Rules:
 - remember：只写"稳定的操作知识"——入口在哪个界面、路径怎么走、哪条路走不通。禁止写 id、坐标、#编号，这些下次会失效。没有就填 ""。
 - remember 默认只记在当前应用名下；如果这条知识换任何应用都成立（例如系统返回手势、通知栏位置），开头写 global: ，例如 "global: 系统返回手势在屏幕左右边缘上滑"。
 - remember 是长期记忆，一局最多 6 条，任务结束才落盘。本局马上要用的事写进 memory，不要塞 remember。
+- est：必填。你预计还需要几步（含本步）能完成，整数；先粗估，之后每步按实际进度修正，不要填 0。
 - 长期记忆的等级由系统判定：[已验证] 是三次任务都印证过，[观察] 是两次，[假设] 只出现过一次。只有 [已验证] 可以当证据，[假设] 只能当线索。
 - memory：{"type":"memory","text":"本次任务的工作记忆，整份替换"}，只影响本局，不当证据用。
-- tap：{"type":"tap","id":3} 或 {"type":"tap","x":540,"y":1200,"tapMode":"coord"}
+- tap：有文字的节点必须带 expect（你预期会点到的文字，从节点 text 里抄 2-4 个字），客户端核对不上就不点：{"type":"tap","id":3,"expect":"通讯录"}。没文字的图标用坐标点击：{"type":"tap","x":540,"y":1200,"tapMode":"coord"}
 - input：{"type":"input","id":5,"text":"你好"}
 - swipe：{"type":"swipe","x":540,"y":1600,"x2":540,"y2":700}（四个坐标必须给全，缺一个就会被丢弃）
 - scroll：{"type":"scroll","text":"forward"} 表示内容向上滚（看更早/更多内容），"backward" 相反
@@ -122,39 +122,37 @@ ${visionBlock}Rules:
 """.trimIndent()
 
         val content = JSONArray().put(JSONObject().put("type", "text").put("text", prompt))
+        val apiUrl = profile?.apiUrl?.takeIf { it.isNotBlank() } ?: AgentConfig.apiUrl
+        val apiKey = profile?.apiKey?.takeIf { it.isNotBlank() } ?: AgentConfig.apiKey
+        val modelName = profile?.model?.takeIf { it.isNotBlank() } ?: AgentConfig.model
         val body = JSONObject().apply {
-            put("model", AgentConfig.model)
+            put("model", modelName)
             put("temperature", 0.1)
             put("messages", JSONArray().put(
                 JSONObject().put("role", "user").put("content", content)
             ))
         }.toString()
 
-        val raw = postJson(AgentConfig.apiUrl, AgentConfig.apiKey, body)
-        val text = JSONObject(raw)
+        val raw = postJson(apiUrl, apiKey, body)
+        val root = JSONObject(raw)
+        val usage = root.optJSONObject("usage")
+        TokenTracker.add(
+            usage?.optInt("prompt_tokens", 0) ?: 0,
+            usage?.optInt("completion_tokens", 0) ?: 0,
+            body.length
+        )
+        val text = root
             .getJSONArray("choices").getJSONObject(0)
             .getJSONObject("message").getString("content")
         return parseAction(text)
     }
 
-    /** 复盘：复用 decide 的复盘模式 */
     fun reflect(goal: String, history: String, tree: String, screenDesc: String?): Action =
         decide(goal, history, tree, null, screenDesc = screenDesc, reflecting = true)
 
-    // ---------------- 聊天（V2.0） ----------------
-
-    /**
-     * 通用聊天补全：messages 原样发给模型，返回 content 原文。
-     * 与 decide 共用同一条 postJson 通道（重试 / 超时 / 鉴权都一样）。
-     */
     fun chat(messages: JSONArray, temperature: Double = 0.7): String =
         chat(messages, temperature, ModelStore.current(), -1)
 
-    /**
-     * 带模型档案与思考强度的聊天补全（只作用于聊天，任务台仍走 decide）。
-     * 通用底座：提示词后缀（ChatBrain 拼）+ max_tokens 上限；
-     * 原生参数：档案声明了 thinkingMode 才叠加，失败不影响可用性。
-     */
     fun chat(
         messages: JSONArray,
         temperature: Double,
@@ -192,12 +190,6 @@ ${visionBlock}Rules:
             .trim()
     }
 
-    // ---------------- 流式聊天（思考过程实时上屏） ----------------
-
-    /**
-     * 流式聊天补全：逐块回调（累计的思考文本 + 累计的正文），返回 (reasoning, content)。
-     * 与 chat() 走同一套模型档案 / 思考强度 / 原生参数逻辑，额外带 stream=true。
-     */
     fun chatStream(
         messages: JSONArray,
         temperature: Double,
@@ -250,6 +242,7 @@ ${visionBlock}Rules:
             val sbReason = StringBuilder()
             val sbContent = StringBuilder()
             var lastLoopCheck = 0
+            var loopDetected = false
             conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
                 while (true) {
                     val line = reader.readLine() ?: break
@@ -268,15 +261,12 @@ ${visionBlock}Rules:
                         if (r.isNotEmpty() || c.isNotEmpty()) {
                             onDelta(sbReason.toString(), sbContent.toString())
                         }
-                        // 思考退化保护：只掐「复读」，不限制正常的长思考
                         if (sbReason.length > 1200 && sbContent.isEmpty() &&
                             sbReason.length - lastLoopCheck >= 400
                         ) {
                             lastLoopCheck = sbReason.length
                             val tail = sbReason.takeLast(1200)
-                            // 1) 自我催促词在近 1200 字里密集出现
                             val hits = Regex("输出|好。|done|finish|stop|ok\\.").findAll(tail).count()
-                            // 2) 12 字片段反复出现
                             val grams = HashMap<String, Int>()
                             var maxRepeat = 0
                             var i = 0
@@ -288,22 +278,22 @@ ${visionBlock}Rules:
                                 i += 6
                             }
                             if (hits >= 40 || maxRepeat >= 10) {
-                                throw IllegalStateException("思考陷入重复，已自动中断")
+                                loopDetected = true
+                                return@runCatching
                             }
                         }
                     }
+                    if (loopDetected) break
                 }
             }
+            if (loopDetected) throw IllegalStateException("思考陷入重复，已自动中断")
             return Pair(sbReason.toString(), sbContent.toString())
         } finally {
             conn.disconnect()
         }
     }
 
-    // ---------------- 任务规划 ----------------
-
-    /** 任务开始前，先让 AI 写清楚"什么算完成" */
-    fun planTask(goal: String, memory: String, currentApp: String): String {
+    fun planTask(goal: String, memory: String, currentApp: String): Pair<String, Int> {
         val prompt = """
 你要执行一个手机操作任务。动手之前，先想清楚"什么算完成"。
 
@@ -314,31 +304,41 @@ ${visionBlock}Rules:
 你已有的设备记忆：
 ${memory.ifBlank { "（还没有）" }}
 
-请输出一句完成判定，要求：
+请输出两行，不要多余内容：
+完成判定：<一句话，不超过 60 字>
+预计步数：<整数，你估计大概要几步完成>
+
+完成判定的要求：
 - 必须能用屏幕上的文字或数量直接验证
 - 如果目标提到"当前页面""这个页面""继续"，完成判定必须限定在当前应用内，不要要求回桌面或打开别的应用
 - 涉及"N 次 / N 个"的，写明数量和"不同"
 - 涉及看视频的，写明"每个视频按其完整时长播放"
 - 涉及购物的，写明价格或条件
 - 不要写"进度条在推进""应该正在加载"这类看不见的东西
-- 不超过 60 字，只输出这一句
+- 完成判定不超过 60 字；预计步数写整数，别写单位
 
 示例：
 目标：在当前页面从下往上阅读
 完成判定：当前应用页面已滚动到顶部，继续上滑不再出现新内容
+预计步数：3
 
 目标：刷5个视频
 完成判定：打开并各按完整时长播完的 5 个不同视频，当前停在第 5 个
+预计步数：12
 
 目标：打开朋友圈
 完成判定：屏幕上出现朋友圈动态列表，顶部标题为"朋友圈"
 """.trimIndent()
-        return askText(prompt)
+        val out = askText(prompt)
+        val doneWhen = out.lines()
+            .firstOrNull { it.contains("完成判定") }
+            ?.substringAfter("完成判定")?.trimStart('：', ':')?.trim()
+            ?: out.lines().firstOrNull()?.trim().orEmpty()
+        val est = Regex("预计步数\\s*[：:]\\s*(\\d+)").find(out)
+            ?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        return doneWhen to est
     }
 
-    // ---------------- 通用请求 ----------------
-
-    /** 发一个纯文本请求，返回模型输出原文 */
     private fun askText(prompt: String): String {
         val body = JSONObject().apply {
             put("model", AgentConfig.model)
@@ -356,10 +356,6 @@ ${memory.ifBlank { "（还没有）" }}
             .trim()
     }
 
-    /**
-     * 发 POST 请求。
-     * 强制不复用长连接；只对网络异常重试，HTTP 4xx/5xx 直接抛。
-     */
     internal fun postJson(url: String, apiKey: String, body: String): String {
         require(apiKey.isNotBlank()) { "还没有填写 API Key，先在首页保存配置" }
 
@@ -398,7 +394,7 @@ ${memory.ifBlank { "（还没有）" }}
         throw IllegalStateException("网络请求失败（已重试 3 次）：${lastError?.message}")
     }
 
-    private fun parseAction(raw: String): Action {
+    internal fun parseAction(raw: String): Action {
         val cleaned = raw.replace("```json", "").replace("```", "").trim()
         val start = cleaned.indexOf('{')
         require(start >= 0) { "模型没有返回 JSON：${raw.take(200)}" }
@@ -423,7 +419,6 @@ ${memory.ifBlank { "（还没有）" }}
         val a = obj.optJSONObject("action") ?: JSONObject()
         fun pos(name: String) = a.optInt(name, -1).takeIf { it >= 0 }
 
-        // evidence 可能在 action 里，也可能在根级，两处都认
         val ev = a.optString("evidence").ifBlank { obj.optString("evidence") }
 
         return Action(
@@ -442,6 +437,9 @@ ${memory.ifBlank { "（还没有）" }}
             evidence = ev.trim().take(40),
             repeat = a.optInt("repeat", 1).coerceIn(1, 5),
             askUser = a.optString("askUser").ifBlank { obj.optString("askUser") }
-                .trim().take(40)
-        )    }
+                .trim().take(40),
+            expect = a.optString("expect").trim().take(20),
+            est = a.optInt("est", 0).coerceIn(0, 100)
+        )
+    }
 }

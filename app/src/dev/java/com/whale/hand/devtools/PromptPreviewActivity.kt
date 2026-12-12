@@ -8,7 +8,6 @@ import androidx.appcompat.app.AppCompatActivity
 import com.whale.hand.agent.AgentConfig
 import com.whale.hand.agent.MemoryStore
 
-/** 看真实注入内容：任务 / 聊天两个口径，条数可临时改（只影响预览）。 */
 class PromptPreviewActivity : AppCompatActivity() {
 
     private lateinit var etPkg: EditText

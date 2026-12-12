@@ -8,7 +8,6 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 
-/** 开发版工具页的极简 UI 助手（全部代码进不了正式包）。 */
 object DevUi {
 
     fun dp(ctx: Context, v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
@@ -73,10 +72,12 @@ object DevUi {
         })
     }
 
-    fun button(activity: AppCompatActivity, parent: LinearLayout, label: String, onClick: () -> Unit) {
-        parent.addView(Button(activity).apply {
+    fun button(activity: AppCompatActivity, parent: LinearLayout, label: String, onClick: () -> Unit): android.widget.Button {
+        val b = Button(activity).apply {
             text = label
             setOnClickListener { onClick() }
-        })
+        }
+        parent.addView(b)
+        return b
     }
 }

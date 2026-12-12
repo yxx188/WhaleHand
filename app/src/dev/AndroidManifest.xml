@@ -23,17 +23,55 @@
 
         <activity
             android:name=".devtools.DevHomeActivity"
+            android:screenOrientation="portrait"
             android:exported="false"
             android:windowSoftInputMode="adjustResize"/>
         <activity
             android:name=".devtools.DataOverviewActivity"
+            android:screenOrientation="portrait"
             android:exported="false"/>
         <activity
             android:name=".devtools.PromptPreviewActivity"
+            android:screenOrientation="portrait"
             android:exported="false"
             android:windowSoftInputMode="adjustResize"/>
         <activity
             android:name=".devtools.FeatureFlagsActivity"
+            android:screenOrientation="portrait"
+            android:exported="false"/>
+        <activity
+            android:name=".devtools.PageSnapshotActivity"
+            android:screenOrientation="portrait"
+            android:exported="false"/>
+        <activity
+            android:name=".devtools.LiveStateActivity"
+            android:screenOrientation="portrait"
+            android:exported="false"/>
+        <activity
+            android:name=".devtools.PackageManagerActivity"
+            android:screenOrientation="portrait"
+            android:exported="false"/>
+        <activity
+            android:name=".devtools.ActionTesterActivity"
+            android:screenOrientation="portrait"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize"/>
+        <activity
+            android:name=".devtools.LogViewerActivity"
+            android:screenOrientation="portrait"
+            android:exported="false"/>
+        <activity
+            android:name=".devtools.PackageEditorActivity"
+            android:screenOrientation="portrait"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize"/>
+        <activity
+            android:name=".devtools.PackageSimulatorActivity"
+            android:screenOrientation="portrait"
+            android:exported="false"/>
+        <activity
+            android:name=".devtools.AutoCaptureActivity"
+            android:screenOrientation="portrait"
             android:exported="false"/>
     </application>
 </manifest>

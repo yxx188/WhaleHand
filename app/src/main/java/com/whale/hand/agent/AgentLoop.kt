@@ -2,6 +2,8 @@ package com.whale.hand.agent
 
 import android.graphics.Point
 import android.graphics.Rect
+import org.json.JSONArray
+import org.json.JSONObject
 import com.whale.hand.service.AgentAccessibilityService
 import com.whale.hand.service.FloatingService
 import com.whale.hand.service.OverlayManager
@@ -15,9 +17,11 @@ class AgentLoop(
     private var running = false
 
     var onLog: ((String) -> Unit)? = null
+    var onProgress: ((step: Int, estRemaining: Int, action: String, elapsedMs: Long) -> Unit)? = null
+
+    private var lastReject = ""
     var onFinish: ((String) -> Unit)? = null
 
-    /** V1.3.5 起用于完成/失败/中断三态反馈 */
     var onFinishDetail: ((exitReason: String, message: String, steps: Int) -> Unit)? = null
 
     private val dismissTexts = listOf(
@@ -26,30 +30,52 @@ class AgentLoop(
 
     private val failedNodeClicks = HashSet<String>()
 
-    /** 上一条 shell 动作的输出，拼进 lastResult 回给模型 */
     private var lastShellOutput = ""
 
     @Volatile
     private var waitingForUser = false
+
+    @Volatile
+    private var paused = false
+
+    var onPauseChanged: ((Boolean) -> Unit)? = null
+
+    @Volatile
+    var lastActionAt: Long = 0L
+        private set
+
+    fun pause(): Boolean {
+        if (!running || paused) return false
+        paused = true
+        log("⏸ 已暂停（点悬浮条「继续」恢复）")
+        onPauseChanged?.invoke(true)
+        return true
+    }
+
+    fun resume(): Boolean {
+        if (!running || !paused) return false
+        paused = false
+        log("▶ 继续执行")
+        onPauseChanged?.invoke(false)
+        return true
+    }
+
+    fun isPaused(): Boolean = paused
+
+    fun isRunning(): Boolean = running
     private var lastAskUser = ""
 
-    /**
-     * 验证类关键词。
-     * 只认明确的验证动作，不认「指纹、面部与密码」这种系统设置项的名字，
-     * 否则一进设置主页面就会被误判成验证页。
-     */
     private val verifyWords = listOf(
         "请验证指纹", "指纹验证", "请按指纹", "请触摸指纹", "使用指纹解锁",
-        "人脸识别验证", "请正对屏幕", "验证身份", "输入密码", "图案解锁", "锁屏密码"
+        "人脸识别验证", "请正对屏幕", "验证身份", "请输入密码", "图案解锁", "锁屏密码"
     )
 
-    /** 支付类关键词 */
     private val payWords = listOf(
         "确认支付", "立即支付", "支付密码", "免密支付",
-        "转账", "付款码", "立即付款", "验证码"
+        "确认转账", "立即转账", "付款码", "立即付款",
+        "请输入验证码", "输入短信验证码"
     )
 
-    /** 用户点「继续」后调用 */
     fun resumeFromUser() {
         waitingForUser = false
     }
@@ -72,6 +98,8 @@ class AgentLoop(
             var lastSig = ""
             var sameCount = 0
             var stuck = 0
+            val screenHistory = ArrayDeque<String>()
+            var loopCount = 0
             var blindStreak = 0
             var reason = ""
             var exitReason = ""
@@ -87,11 +115,22 @@ class AgentLoop(
             val pageWindow = ArrayDeque<Boolean>()
             val recent = ArrayDeque<String>()
 
+            val agentStart = System.currentTimeMillis()
+            var estRemaining = 0
+
             try {
                 if (unlimited) log("⚠ 无限制模式")
                 svc.dumpTree()
-                val startPkg = svc.lastPackage
+                var startPkg = svc.lastPackage
                 log("当前应用：${startPkg.ifBlank { "未知" }}")
+
+                if (startPkg == svc.packageName) {
+                    log("界面停在 WhaleHand，先回桌面再执行")
+                    svc.globalHome()
+                    Thread.sleep(500)
+                    svc.dumpStable()
+                    startPkg = svc.lastPackage
+                }
 
                 val experiences = ExperienceStore.recall(ctx, goal)
                 log("历史相似案例：${if (experiences.isEmpty()) "暂无" else "${experiences.size} 条"}")
@@ -113,18 +152,28 @@ class AgentLoop(
                     )
                 }
                     .onSuccess { p ->
-                        if (p.isNotBlank()) {
-                            doneWhen = p.take(120)
+                        if (p.first.isNotBlank()) {
+                            doneWhen = p.first.take(120)
                             log("完成判定：$doneWhen")
+                        }
+                        if (p.second > 0) {
+                            estRemaining = p.second.coerceIn(0, 60)
+                            log("预计步数：约 $estRemaining 步")
                         }
                     }
                     .onFailure { log("完成判定获取失败：${it.message}") }
 
                 EpisodeRecorder.start(ctx, goal, doneWhen)
+                TokenTracker.reset()
+                MapTracker.reset()
 
                 log("开始执行：$goal")
 
                 while (running) {
+                    if (paused) {
+                        Thread.sleep(200)
+                        continue
+                    }
                     if (step >= stepLimit) {
                         if (stepLimit >= hardSteps) {
                             exitReason = "step_limit"
@@ -174,7 +223,21 @@ class AgentLoop(
                     val dumpOk = svc.lastDumpOk
                     blindStreak = if (dumpOk) 0 else blindStreak + 1
 
-                    if (blindStreak >= 3) {
+                    var ocrFallback = ""
+                    if (!dumpOk && blindStreak >= 2) {
+                        val jpeg = svc.screenshotJpeg(90)
+                        if (jpeg != null) {
+                            val ocr = OcrHelper.recognizeJpeg(jpeg)
+                            if (ocr != null) {
+                                ocrFallback = OcrHelper.flatten(ocr.text).take(600)
+                                log("读屏失败，OCR 兜底拿到 ${ocrFallback.length} 字（${ocr.elapsedMs}ms）")
+                            } else {
+                                log("读屏失败，OCR 也没拿到文字（${svc.lastScreenshotError.ifBlank { "识别为空" }}）")
+                            }
+                        }
+                    }
+
+                    if (blindStreak >= 3 && ocrFallback.isBlank()) {
                         exitReason = "no_progress"
                         reason = "连续 3 步读不到界面，已停止"
                         break
@@ -206,7 +269,6 @@ class AgentLoop(
                         break
                     }
 
-                    // V1.7：文字节点够多就省掉视觉调用（省钱省时间）；读不到界面时必须用视觉
                     val needVision = AgentConfig.visionEnabled &&
                         (!dumpOk || svc.lastTextNodeCount < VISION_TEXT_MIN)
                     if (AgentConfig.visionEnabled && !needVision) {
@@ -218,6 +280,68 @@ class AgentLoop(
                         log("截图失败：${svc.lastScreenshotError}")
                     }
 
+                    var pageMatch: PageMatcher.Match? = null
+                    if (jpeg != null && FeatureFlags.isOn("package_runtime")) {
+                        pageMatch = runCatching {
+                            PageMatcher.match(ctx, svc.lastPackage, jpeg, null, tree)
+                        }.getOrNull()
+                        if (pageMatch?.strong == true) {
+                            MapTracker.onPageHit()
+                            log("  包体命中：${pageMatch.pkg.name} / ${pageMatch.page.name}（距离 ${pageMatch.distance}）")
+                        } else if (pageMatch != null) {
+                            log("  包体弱匹配：${pageMatch.page.name}（距离 ${pageMatch.distance}，不采用）")
+                        }
+                    }
+
+                    if (pageMatch?.strong == true) {
+                        val pk = pageMatch!!.pkg
+                        val pg = pageMatch!!.page
+                        val target = pk.targets.firstOrNull { t ->
+                            t.keywords.any { k -> goal.contains(k, ignoreCase = true) }
+                        }
+                        if (target != null && pg.id != target.page) {
+                            val path = runCatching { Navigator.findPath(pk, pg.id, target.page) }.getOrNull()
+                            if (!path.isNullOrEmpty()) {
+                                MapTracker.onNavAttempt()
+                                val edge = path.first()
+                                val ok = runCatching { Navigator.executeEdge(svc, edge) }.getOrDefault(false)
+                                if (!ok) {
+                                    log("  地图导航动作没派发出去（${edge.type} ${edge.text}）")
+                                } else {
+                                    Thread.sleep(800)
+                                    val jpeg2 = svc.screenshotJpeg()
+                                    val m2 = jpeg2?.let {
+                                        runCatching { PageMatcher.match(ctx, svc.lastPackage, it, null, "") }.getOrNull()
+                                    }
+                                    if (m2?.strong == true && m2.page.id == edge.to) {
+                                        MapTracker.onNavSuccess()
+                                        log("  地图导航到站：${pg.name} → ${m2.page.name}（0 token）")
+                                        lastActionDesc = "地图导航：${edge.text}"
+                                        lastResult = "已到站 ${m2.page.name}"
+                                        recent.addLast("第${step}步 动作=地图导航(${edge.text}) 结果=到站 ${m2.page.name}")
+                                        while (recent.size > 8) recent.removeFirst()
+                                        runCatching {
+                                            DebugMirror.writeState(ctx, JSONObject().apply {
+                                                put("step", step)
+                                                put("goal", goal)
+                                                put("plan", "地图导航中")
+                                                put("memory", memory.take(800))
+                                                put("paused", false)
+                                                put("lastAction", "地图导航：${edge.text}")
+                                                put("lastResult", "已到站 ${m2.page.name}")
+                                                put("recent", JSONArray(recent.toList()))
+                                                put("tokens", TokenTracker.summary())
+                                                put("running", true)
+                                            })
+                                        }
+                                        continue
+                                    } else {
+                                        log("  地图导航没到站（${m2?.page?.name ?: "未知"}），回退 LLM")
+                                    }
+                                }
+                            }
+                        }
+                    }
                     val desc = if (needVision && jpeg != null) {
                         log("视觉外挂：识别截图中…")
                         runCatching {
@@ -241,6 +365,15 @@ class AgentLoop(
                         )
                         appendLine("【本次任务记忆】")
                         appendLine(memory.ifBlank { "（空）" })
+                        appendLine("【本局已记下的线索（还没落盘，本局有效）】")
+                        if (notes.isEmpty()) {
+                            appendLine("（暂无）")
+                        } else {
+                            notes.forEach { n ->
+                                val where = if (n.scope == MemoryStore.SCOPE_GLOBAL) "通用" else n.scope
+                                appendLine("- [" + where + "] " + n.text)
+                            }
+                        }
                         appendLine("【计划】")
                         appendLine(plan.ifBlank { "（空）" })
                         appendLine("【完成判定（满足即 done）】")
@@ -263,16 +396,52 @@ class AgentLoop(
                         if (svc.lastTextNodeCount < 5) {
                             appendLine("⚠ 本屏文字极少，请以视觉描述为准")
                         }
+                        if (ocrFallback.isNotBlank()) {
+                            appendLine("【OCR 兜底（读屏失败，截图识别，可能有错字）】")
+                            appendLine(ocrFallback)
+                        }
                     }
 
                     log("第 $step 步 · AI 思考中…")
+
+                    val featureWords = if (pageMatch?.strong == true) {
+                        pageMatch!!.page.features.map { it.text }.filter { it.isNotBlank() }
+                    } else emptyList()
+                    val keepWords = (doneWhen
+                        .split("、", "，", ",", " ", "；", "|")
+                        .map { it.trim() }
+                        .filter { it.length >= 2 } + featureWords)
+                        .distinct()
+                        .take(20)
+                    val treeForModel = if (FeatureFlags.isOn("tree_crop")) {
+                        runCatching { TreeCropper.crop(tree, keepWords) }.getOrDefault(tree)
+                    } else tree
+                    if (treeForModel.length < tree.length) {
+                        log("  （页面树裁剪：${tree.length} → ${treeForModel.length} 字）")
+                    }
 
                     var act: Action? = null
                     var tries = 0
                     while (act == null && tries < 3 && running) {
                         tries++
                         act = try {
-                            LlmClient.decide(goal, context, tree, null, desc, lastResult)
+                            val mode = AgentConfig.decideMode
+                            val pageSummaryLine = if (FeatureFlags.isOn("page_summary")) {
+                                runCatching { PageSummary.fromTree(treeForModel).toPromptLine() }.getOrNull()
+                            } else null
+                            val localAct = if (mode == 2 || mode == 3) null else tryLocalDecide(goal, context, treeForModel, desc, lastResult)
+                            if (localAct != null) {
+                                log("  （本地模型决策）")
+                                localAct
+                            } else {
+                                val profile = if (mode == 1 || mode == 3 || !FeatureFlags.isOn("small_model_api")) null
+                                    else ModelStore.activeSmallProfile()
+                                if (profile != null) log("  （API 小模型决策）") else log("  （大模型决策）")
+                                LlmClient.decide(
+                                    goal, context, treeForModel, null, desc, lastResult,
+                                    profile = profile, pageSummary = pageSummaryLine
+                                )
+                            }
                         } catch (e: Exception) {
                             log("请求失败（第 $tries 次）：${e.message}")
                             if (tries < 3) Thread.sleep(3000L * tries)
@@ -289,6 +458,7 @@ class AgentLoop(
 
                     if (action.memory.isNotBlank()) memory = action.memory
                     if (action.plan.isNotBlank()) plan = action.plan
+                    if (action.est > 0) estRemaining = action.est
                     if (action.askUser.isNotBlank()) lastAskUser = action.askUser
                     if (action.thought.isNotBlank()) log("  想法：${action.thought}")
                     if (action.plan.isNotBlank()) log("  计划：${action.plan.take(90)}")
@@ -305,7 +475,6 @@ class AgentLoop(
                                 log("  （本局记忆写入已达上限，跳过）")
 
                             else -> {
-                                // 支持三种写法：[类别]内容 / [类别]通用：内容 / 通用：[类别]内容
                                 val firstTag = MemoryCategory.parseTag(action.remember)
                                 val (scopeRaw, bodyRaw) = MemoryStore.splitScope(
                                     if (firstTag != null) firstTag.second else action.remember
@@ -399,7 +568,7 @@ class AgentLoop(
 
                     for (i in 1..rep) {
                         if (!running) break
-                        val p = execute(action, sig, preview = (i == 1))
+                        val p = execute(action, sig, tree, preview = (i == 1))
                         if (i == 1) point = p
                         executed++
                         actionCount++
@@ -422,6 +591,12 @@ class AgentLoop(
                     lastActionDesc = describe(action, point)
                     if (executed > 1) lastActionDesc += "（连续 $executed 次）"
                     log("  动作：$lastActionDesc")
+                    runCatching {
+                        onProgress?.invoke(
+                            step, estRemaining, lastActionDesc,
+                            System.currentTimeMillis() - agentStart
+                        )
+                    }
 
                     val after = svc.dumpStable()
                     val pkgAfter = svc.lastPackage
@@ -443,6 +618,21 @@ class AgentLoop(
 
                     if (!changed && action.type == "tap") failedNodeClicks.add(sig)
 
+                    if (FeatureFlags.isOn("loop_detect")) {
+                    screenHistory.addLast(after.hashCode().toString())
+                    while (screenHistory.size > 6) screenHistory.removeFirst()
+                    if (screenHistory.size >= 5) {
+                        val last5 = screenHistory.toList().takeLast(5)
+                        val distinct = last5.toSet()
+                        if (distinct.size <= 2 && last5[0] == last5[2] && last5[2] == last5[4] &&
+                            last5[1] == last5[3]
+                        ) {
+                            loopCount++
+                            log("  ⚠ 检测到界面来回切换（第 " + loopCount + " 次）")
+                        }
+                    }
+                    }
+
                     lastResult = buildString {
                         append(if (changed) "界面有变化。" else "界面没有任何变化。")
                         if (pkgBefore.isNotBlank() || pkgAfter.isNotBlank()) {
@@ -450,11 +640,25 @@ class AgentLoop(
                             append("${pkgAfter.ifBlank { "读不到" }}。")
                         }
                         if (sameCount >= 2) append("你已连续 $sameCount 次做同一个动作。")
+                        if (FeatureFlags.isOn("loop_detect")) {
+                            if (sameCount >= 3) {
+                                append("【警告】连续 $sameCount 次相同动作是死循环，必须换一种方式：" +
+                                    "换目标控件 / 滚动找新内容 / 返回上一层 / 重新规划。")
+                            }
+                            if (loopCount >= 2) {
+                                append("【警告】检测到你界面来回切换 $loopCount 次，这是死循环。" +
+                                    "换一条路径或换一个判断依据。")
+                            }
+                        }
                         if (action.type == "shell" && lastShellOutput.isNotBlank()) {
                             append("命令输出：")
                             append(lastShellOutput)
                         }
                         if (pageWarn.isNotBlank()) append(pageWarn)
+                        if (lastReject.isNotBlank()) {
+                            append(lastReject)
+                            lastReject = ""
+                        }
                     }
 
                     EpisodeRecorder.step(
@@ -477,10 +681,29 @@ class AgentLoop(
                     )
                     while (recent.size > 8) recent.removeFirst()
 
+                    runCatching {
+                        DebugMirror.writeState(ctx, JSONObject().apply {
+                            put("step", step)
+                            put("goal", goal)
+                            put("plan", plan.take(500))
+                            put("memory", memory.take(800))
+                            put("paused", paused)
+                            put("lastAction", lastActionDesc)
+                            put("lastResult", lastResult.take(400))
+                            put("recent", JSONArray(recent.toList()))
+                            put("notes", notes.size)
+                            put("tokens", TokenTracker.summary())
+                            put("running", running)
+                        })
+                    }
+
                     if (stuck == 3 || stuck == 6) {
                         log("连续 $stuck 步没进展，AI 自查中…")
                         runCatching {
-                            val r = LlmClient.reflect(goal, context, after, desc)
+                            val reflectTree = if (FeatureFlags.isOn("tree_crop")) {
+                                TreeCropper.crop(after, keepWords)
+                            } else after
+                            val r = LlmClient.reflect(goal, context, reflectTree, desc)
                             if (r.thought.isNotBlank()) log("  诊断：${r.thought}")
                             if (r.memory.isNotBlank()) memory = r.memory
                             if (r.plan.isNotBlank()) {
@@ -494,6 +717,18 @@ class AgentLoop(
                         exitReason = "no_progress"
                         reason = "连续 $stuck 步界面无变化，放弃"
                         break
+                    }
+                    if (FeatureFlags.isOn("loop_detect")) {
+                        if (sameCount >= 6) {
+                            exitReason = "no_progress"
+                            reason = "连续 $sameCount 次相同动作，判定死循环，放弃"
+                            break
+                        }
+                        if (loopCount >= 4) {
+                            exitReason = "no_progress"
+                            reason = "界面来回切换 $loopCount 次，判定死循环，放弃"
+                            break
+                        }
                     }
                 }
             } catch (e: Exception) {
@@ -521,7 +756,6 @@ class AgentLoop(
 
                 val epId = EpisodeRecorder.currentEpisodeId()
                 EpisodeRecorder.finish(ctx, finalExit == "done", finalReason, finalExit)
-                // 任务日志头行补上 ep，供「满意 / 不满意 → 案例卡回灌」用；必须赶在 TaskLogStore.end 之前写
                 if (epId.isNotBlank()) {
                     runCatching { TaskLogStore.attachEpisode(ctx, epId) }
                 }
@@ -544,6 +778,23 @@ class AgentLoop(
                     }
                 }
 
+                runCatching { log("■ token：${TokenTracker.summary()}") }
+                runCatching { log("■ 包体：${MapTracker.summary()}") }
+
+                runCatching {
+                    DebugMirror.writeState(ctx, JSONObject().apply {
+                        put("step", step)
+                        put("goal", goal)
+                        put("plan", plan.take(500))
+                        put("memory", memory.take(800))
+                        put("paused", false)
+                        put("running", false)
+                        put("exitReason", finalExit)
+                        put("reason", finalReason)
+                        put("tokens", TokenTracker.summary())
+                    })
+                }
+
                 onFinish?.invoke(finalReason)
                 onFinishDetail?.invoke(finalExit, finalReason, step)
             }
@@ -554,11 +805,67 @@ class AgentLoop(
         running = false
     }
 
-    // ---------------- 执行 ----------------
+    private fun tryLocalDecide(
+        goal: String,
+        history: String,
+        tree: String,
+        screenDesc: String?,
+        feedback: String?
+    ): Action? {
+        val summaryLine = runCatching { PageSummary.fromTree(tree).toPromptLine() }.getOrNull()
+        if (!FeatureFlags.isOn("local_llm")) return null
+        if (!LocalLlm.isImported(svc)) {
+            log("  本地模型未导入")
+            return null
+        }
+        if (!LocalLlm.loadBlocking(svc)) {
+            log("  本地模型加载失败：" + LocalLlm.state)
+            return null
+        }
+        val shortHistory = history.take(400)
+        val shortTree = tree.take(1600)
+        val prompt = buildString {
+            appendLine("你是手机操作助手，根据控件清单决定下一步动作。只输出 JSON。")
+            appendLine("目标：" + goal)
+            appendLine()
+            appendLine("最近动作：" + shortHistory)
+            appendLine()
+            appendLine("上一步结果：" + (feedback ?: "（无）"))
+            if (!screenDesc.isNullOrBlank()) {
+                appendLine()
+                appendLine("截图描述：" + screenDesc.take(200))
+            }
+            appendLine()
+            appendLine(summaryLine ?: "")
+            appendLine("当前屏幕控件清单：")
+            appendLine(shortTree)
+            appendLine()
+            appendLine("输出要求：直接输出 JSON，不要思考过程、不要解释、不要 markdown。")
+            appendLine("格式：{\"thought\":\"简要分析\",\"action\":{\"type\":\"tap\",\"id\":3}}")
+            appendLine("动作类型：")
+            appendLine("- tap: {\"type\":\"tap\",\"id\":3}")
+            appendLine("- scroll: {\"type\":\"scroll\",\"text\":\"forward\"}（forward=内容向上滚看更多）")
+            appendLine("- input: {\"type\":\"input\",\"id\":2,\"text\":\"要输入的内容\"}")
+            appendLine("- back / home / wait（text=秒数）")
+            appendLine("- done: {\"type\":\"done\",\"thought\":\"为什么算完成\",\"evidence\":\"屏幕上抄的原文\"}")
+            appendLine("绝不点击支付、银行、转账、密码确认相关的东西。")
+        }
+        val finalPrompt = if (prompt.length > 2800) prompt.take(2800) else prompt
+        val raw = LocalLlm.generateBlocking(finalPrompt) ?: run {
+            log("  本地模型生成失败：" + LocalLlm.state)
+            null
+        } ?: return null
+        val parsed = runCatching { LlmClient.parseAction(raw) }.getOrNull()
+        if (parsed == null) {
+            log("  本地模型输出无法解析：" + raw.replace("\n", " ").take(120))
+        }
+        return parsed
+    }
 
-    private fun execute(act: Action, sig: String, preview: Boolean = true): Point? =
-        when (act.type) {
-            "tap" -> doTap(act, sig)
+    private fun execute(act: Action, sig: String, treeBefore: String, preview: Boolean = true): Point? {
+        lastActionAt = System.currentTimeMillis()
+        return when (act.type) {
+            "tap" -> doTap(act, sig, treeBefore)
             "input" -> doInput(act)
             "swipe" -> {
                 doSwipe(act, preview)
@@ -591,14 +898,31 @@ class AgentLoop(
             }
             else -> null
         }
+    }
 
-    private fun doTap(act: Action, sig: String): Point? {
+    private fun doTap(act: Action, sig: String, treeBefore: String): Point? {
         val id = act.id
         if (id == null && (act.x == null || act.y == null)) {
             log("  ⚠ 点击参数不完整，跳过本步")
             return null
         }
 
+        if (id != null && act.expect.isNotBlank()) {
+            val label = (svc.nodeText(id).orEmpty() + " " + svc.nodeDesc(id).orEmpty()).trim()
+            val score = ElementScorer.score(act.expect, label)
+            if (score < ElementScorer.THRESHOLD_WARN) {
+                lastReject = "目标不匹配（置信度 " + score + "）：你想点「" + act.expect +
+                    "」，但这个 id 对应的是「" + label.take(16) + "」，本步没有执行。请重新核对 id，或改用坐标点击。"
+                log("  ⚠ " + lastReject)
+                return null
+            }
+            if (score < ElementScorer.THRESHOLD_OK) {
+                log("  ⚠ 目标文字置信度偏低（" + score + "）：expect=「" + act.expect.take(12) +
+                    "」实际=「" + label.take(20) + "」，仍按计划点击")
+            }
+        }
+
+        val pkgBefore = svc.lastPackage
         val target: Point = when {
             id != null -> svc.nodeClickPoint(id) ?: svc.nodeCenter(id) ?: return null
             else -> Point(act.x!!, act.y!!)
@@ -611,15 +935,27 @@ class AgentLoop(
             FloatingService.showTap(target.x, target.y, "点击")
             log("预览：即将点击 (${target.x}, ${target.y})")
             Thread.sleep(PREVIEW_DELAY)
+            OverlayManager.pressMark()
+            Thread.sleep(PRESS_DELAY)
         }
 
         val useNode = id != null && act.tapMode != "coord" && sig !in failedNodeClicks
-        val ok = if (useNode && id != null) svc.tapNode(id)
+        var ok = if (useNode && id != null) svc.tapNode(id)
         else svc.tap(target.x.toFloat(), target.y.toFloat())
 
         if (!ok) log("  （点击手势派发失败）")
 
-        Thread.sleep(250)
+        if (useNode && ok) {
+            Thread.sleep(250)
+            if (svc.dumpTree() == treeBefore && svc.lastPackage == pkgBefore) {
+                log("  （节点点击无变化，改用坐标补点）")
+                svc.tap(target.x.toFloat(), target.y.toFloat())
+                Thread.sleep(250)
+            }
+        } else {
+            Thread.sleep(250)
+        }
+        OverlayManager.releaseMark()
         OverlayManager.endAgentAction()
         return target
     }
@@ -640,6 +976,8 @@ class AgentLoop(
         if (AgentConfig.previewEnabled && center != null) {
             FloatingService.showTap(center.x, center.y, "输入")
             Thread.sleep(PREVIEW_DELAY)
+            OverlayManager.pressMark()
+            Thread.sleep(PRESS_DELAY)
         }
 
         var ok = svc.setText(id, text)
@@ -650,6 +988,7 @@ class AgentLoop(
             if (!ok) log("  ⚠ 输入可能没有写进去（已重试一次）")
         }
 
+        OverlayManager.releaseMark()
         OverlayManager.endAgentAction()
         return center
     }
@@ -683,7 +1022,6 @@ class AgentLoop(
         OverlayManager.endAgentAction()
     }
 
-    /** 和 AgentAccessibilityService.swipe 的截断逻辑保持一致 */
     private fun clampSwipeEnd(x1: Int, y1: Int, x2: Int, y2: Int): Pair<Int, Int> {
         val dx = kotlin.math.abs(x2 - x1)
         val dy = kotlin.math.abs(y2 - y1)
@@ -729,17 +1067,20 @@ class AgentLoop(
         return t.toIntOrNull()?.coerceIn(1, 1800) ?: 2
     }
 
-    /** 判断当前屏幕是否属于需要用户介入的页面 */
     private fun classifyBlockingPage(tree: String): String? {
-        if (verifyWords.any { tree.contains(it) }) return KIND_VERIFY
-        if (payWords.any { tree.contains(it) }) return KIND_PAY
+        val v = verifyWords.firstOrNull { tree.contains(it) }
+        if (v != null) {
+            android.util.Log.d("WH_BLOCK", "verify hit=[$v] pkg=" + svc.lastPackage)
+            return KIND_VERIFY
+        }
+        val p = payWords.firstOrNull { tree.contains(it) }
+        if (p != null) {
+            android.util.Log.d("WH_BLOCK", "pay hit=[$p] pkg=" + svc.lastPackage)
+            return KIND_PAY
+        }
         return null
     }
 
-    /**
-     * 暂停，等用户操作完点「继续」。
-     * 返回 true 表示可以继续，false 表示任务应终止。
-     */
     private fun waitForUser(kind: String): Boolean {
         val hint = lastAskUser.ifBlank {
             if (kind == KIND_VERIFY) "需要你验证身份，验完点继续"
@@ -788,10 +1129,6 @@ class AgentLoop(
         return false
     }
 
-    /**
-     * 证据核对用归一化：去所有空白（含全角空格）、全角转半角、
-     * 去掉标点、英文转小写。只保留汉字、字母、数字。
-     */
     private fun normalize(s: String?): String {
         if (s.isNullOrBlank()) return ""
         val sb = StringBuilder(s.length)
@@ -842,9 +1179,9 @@ class AgentLoop(
         private const val HARD_MAX_ACTIONS = 150
         private const val HARD_UNLIMITED = 999
         private const val STEP_DELAY = 900L
-        /** 文字节点少于这个数才调视觉外挂 */
         private const val VISION_TEXT_MIN = 8
         private const val PREVIEW_DELAY = 900L
+        private const val PRESS_DELAY = 140L
         private const val MAX_MEMORY_WRITES = 6
         private const val PAGE_WINDOW = 6
         private const val PAGE_HINT_THRESHOLD = 4

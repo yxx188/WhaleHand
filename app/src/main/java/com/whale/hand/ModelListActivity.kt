@@ -11,10 +11,6 @@ import com.whale.hand.agent.ModelStore
 import com.whale.hand.databinding.ActivityModelListBinding
 import com.whale.hand.databinding.ItemModelCardBinding
 
-/**
- * 模型档案列表：第一张是「添加模型」，下面是已添加的档案。
- * 点卡片看详情 / 编辑；长按直接设为当前模型。
- */
 class ModelListActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityModelListBinding
@@ -69,6 +65,8 @@ class ModelListActivity : AppCompatActivity() {
                 haptic(v)
                 if (p.kind == ModelProfile.KIND_VISION) {
                     toast("视觉外挂模型不参与主对话")
+                } else if (p.kind == ModelProfile.KIND_SMALL) {
+                    toast("小模型只做单步决策，不参与主对话")
                 } else if (p.id == ModelStore.currentId()) {
                     toast("已经是当前模型了")
                 } else {

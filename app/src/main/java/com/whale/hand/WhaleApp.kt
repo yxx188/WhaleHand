@@ -25,7 +25,6 @@ class WhaleApp : Application() {
     }
 
     companion object {
-        /** 0 跟随系统 / 1 浅色 / 2 深色 —— 任何页面都能调 */
         fun applyTheme(mode: Int) {
             AppCompatDelegate.setDefaultNightMode(
                 when (mode) {

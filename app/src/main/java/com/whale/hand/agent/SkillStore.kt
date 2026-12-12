@@ -6,7 +6,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-/** 一条可复用技能（由成功轨迹自动抽取） */
 data class Skill(
     val id: String,
     val name: String,
@@ -15,15 +14,6 @@ data class Skill(
     val successCount: Int
 )
 
-/**
- * 技能库。
- * 文件：filesDir/skills.json
- *
- * 规则：
- * - 同一 goal + 同一动作序列，成功 3 次才写入
- * - match 命中只打日志，不注入 prompt、不直接执行
- *   （技能是用旧界面学的，界面一改就全是毒）
- */
 object SkillStore {
 
     private const val TAG = "SkillStore"
@@ -34,12 +24,10 @@ object SkillStore {
 
     private fun file(ctx: Context) = File(ctx.filesDir, "skills.json")
 
-    // ---------------- 读取 ----------------
-
-    private fun loadSkills(ctx: Context): List<Skill> {
+    private fun loadSkillsOrNull(ctx: Context): List<Skill>? = synchronized(lock) {
         val f = file(ctx)
-        if (!f.exists()) return emptyList()
-        return runCatching {
+        if (!f.exists()) return@synchronized emptyList()
+        try {
             val arr = JSONArray(f.readText())
             (0 until arr.length()).mapNotNull { i ->
                 val o = runCatching { arr.getJSONObject(i) }.getOrNull() ?: return@mapNotNull null
@@ -57,14 +45,18 @@ object SkillStore {
                     successCount = o.optInt("successCount", 0)
                 )
             }
-        }.getOrDefault(emptyList())
+        } catch (e: Exception) {
+            Log.e(TAG, "技能库读取失败（保留原文件）：${e.message}", e)
+            null
+        }
     }
 
-    /** 全部技能（记忆中心技能库页签用） */
+    private fun loadSkills(ctx: Context): List<Skill> = loadSkillsOrNull(ctx) ?: emptyList()
+
     fun list(ctx: Context): List<Skill> = loadSkills(ctx)
 
-    private fun saveSkills(ctx: Context, list: List<Skill>) {
-        runCatching {
+    private fun saveSkills(ctx: Context, list: List<Skill>): Boolean = synchronized(lock) {
+        val text = try {
             val arr = JSONArray()
             for (s in list) {
                 arr.put(JSONObject().apply {
@@ -75,11 +67,33 @@ object SkillStore {
                     put("successCount", s.successCount)
                 })
             }
-            file(ctx).writeText(arr.toString(2))
+            arr.toString(2)
+        } catch (e: Exception) {
+            Log.e(TAG, "技能库序列化失败：${e.message}", e)
+            return@synchronized false
         }
+        writeAtomic(ctx, text)
     }
 
-    // ---------------- 匹配（只打日志） ----------------
+    private fun writeAtomic(ctx: Context, text: String): Boolean {
+        val dst = file(ctx)
+        val tmp = File(dst.parentFile, dst.name + ".tmp")
+        return try {
+            tmp.writeText(text)
+            if (tmp.renameTo(dst)) {
+                true
+            } else {
+                Log.w(TAG, "技能库 rename 失败，回退直接写")
+                dst.writeText(text)
+                runCatching { tmp.delete() }
+                true
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "技能库写入失败：${e.message}", e)
+            runCatching { tmp.delete() }
+            false
+        }
+    }
 
     fun match(ctx: Context, goal: String): Skill? {
         val hit = loadSkills(ctx).firstOrNull { s ->
@@ -91,12 +105,6 @@ object SkillStore {
         return hit
     }
 
-    // ---------------- 抽取 ----------------
-
-    /**
-     * 成功轨迹才抽取。同一 goal + 同一动作序列累加成功次数，
-     * 达到 3 次后固化为技能。
-     */
     fun extract(ctx: Context, episodeId: String) {
         val events = EpisodeRecorder.loadEpisode(ctx, episodeId)
         if (events.isEmpty()) return
@@ -117,36 +125,40 @@ object SkillStore {
             .filter { it.isNotBlank() }
         if (steps.size < 2) return
 
-        val list = loadSkills(ctx).toMutableList()
-        val idx = list.indexOfFirst { it.name == goal && it.steps == steps }
+        synchronized(lock) {
+            val list = loadSkillsOrNull(ctx)?.toMutableList() ?: return
 
-        if (idx >= 0) {
-            val old = list[idx]
-            val bumped = old.copy(successCount = old.successCount + 1)
-            list[idx] = bumped
-            if (bumped.successCount == PROMOTE_COUNT) {
-                Log.d(TAG, "技能固化：${bumped.name}（${bumped.steps.size} 步）")
-            }
-        } else {
-            list.add(
-                Skill(
-                    id = "sk_" + System.currentTimeMillis(),
-                    name = goal.take(40),
-                    keywords = keywordsOf(goal),
-                    steps = steps.take(12),
-                    successCount = 1
+            val storedName = goal.take(40)
+            val storedSteps = steps.take(12)
+            val idx = list.indexOfFirst { it.name == storedName && it.steps == storedSteps }
+
+            if (idx >= 0) {
+                val old = list[idx]
+                val bumped = old.copy(successCount = old.successCount + 1)
+                list[idx] = bumped
+                if (bumped.successCount == PROMOTE_COUNT) {
+                    Log.d(TAG, "技能固化：${bumped.name}（${bumped.steps.size} 步）")
+                }
+            } else {
+                list.add(
+                    Skill(
+                        id = "sk_" + System.currentTimeMillis(),
+                        name = storedName,
+                        keywords = keywordsOf(goal),
+                        steps = storedSteps,
+                        successCount = 1
+                    )
                 )
-            )
+            }
+
+            val trimmed = list
+                .sortedByDescending { it.successCount }
+                .take(MAX_SKILLS)
+
+            saveSkills(ctx, trimmed)
         }
-
-        val trimmed = list
-            .sortedByDescending { it.successCount }
-            .take(MAX_SKILLS)
-
-        saveSkills(ctx, trimmed)
     }
 
-    /** 从目标里切关键词，只保留 2~6 个字的片段，最多 4 个 */
     private fun keywordsOf(goal: String): List<String> {
         val cleaned = goal.replace(Regex("""[\s\p{P}]+"""), " ")
         return cleaned.split(" ")
@@ -156,7 +168,6 @@ object SkillStore {
             .take(4)
     }
 
-    /** 改关键词（记忆中心技能弹层）；写前自动备份 skills.json */
     fun updateKeywords(ctx: Context, id: String, keywords: List<String>): Boolean {
         val clean = keywords.map { it.trim() }
             .filter { it.isNotBlank() }
@@ -173,7 +184,6 @@ object SkillStore {
         }
     }
 
-    /** 删除一条技能；写前自动备份 */
     fun delete(ctx: Context, id: String): Boolean {
         synchronized(lock) {
             val list = loadSkills(ctx).toMutableList()
@@ -189,7 +199,8 @@ object SkillStore {
     fun clear(ctx: Context) {
         synchronized(lock) {
             MemoryBackup.snapshot(ctx, "skills")
-            runCatching { file(ctx).delete() }
+            val ok = runCatching { file(ctx).delete() }.getOrDefault(false)
+            if (!ok && file(ctx).exists()) Log.e(TAG, "技能库删除失败")
         }
     }
 }

@@ -11,10 +11,6 @@ import com.whale.hand.agent.MemoryStore
 import com.whale.hand.agent.ModelStore
 import com.whale.hand.databinding.ActivitySettingsBinding
 
-/**
- * 设置主页（V2.1）：只做入口和摘要，具体配置各自有一页。
- * 分组：模型与服务 / 行为与外观 / 数据与工具 / 关于。
- */
 class SettingsActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivitySettingsBinding
@@ -32,6 +28,14 @@ class SettingsActivity : AppCompatActivity() {
         binding.rowVision.setOnClickListener { v ->
             haptic(v)
             startActivity(Intent(this, VisionSettingsActivity::class.java))
+        }
+        binding.rowSmall.setOnClickListener { v ->
+            haptic(v)
+            startActivity(Intent(this, SmallModelSettingsActivity::class.java))
+        }
+        binding.rowLocal.setOnClickListener { v ->
+            haptic(v)
+            startActivity(Intent(this, LocalModelSettingsActivity::class.java))
         }
         binding.rowBehavior.setOnClickListener { v ->
             haptic(v)
@@ -59,6 +63,20 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun refreshSummaries() {
+        com.whale.hand.agent.LocalLlm.let {
+            val imported = it.isImported(this)
+            binding.tvLocalSummary.text = if (imported) {
+                "已导入 " + it.modelSizeMb(this) + " MB · " + it.state
+            } else {
+                "未导入模型（离线推理，省 API token）"
+            }
+        }
+        val small = ModelStore.activeSmallProfile()
+        binding.tvSmallSummary.text = if (small == null) {
+            "未配置，单步决策用默认模型"
+        } else {
+            "已启用：" + small.model + "（决策省 token）"
+        }
         val profiles = ModelStore.profiles()
         val cur = ModelStore.current()
         binding.tvModelsSummary.text = if (cur == null) {
@@ -105,7 +123,6 @@ class SettingsActivity : AppCompatActivity() {
     private fun haptic(v: View) {
         v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
     }
-
 
     companion object {
         private val THEME_NAMES = arrayOf("跟随系统", "浅色", "深色")

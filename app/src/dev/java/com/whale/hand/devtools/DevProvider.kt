@@ -6,7 +6,6 @@ import android.content.Intent
 import android.database.Cursor
 import android.net.Uri
 
-/** 只在开发版清单里注册：启动时把「开发工具」入口注册给主代码。 */
 class DevProvider : ContentProvider() {
 
     override fun onCreate(): Boolean {
@@ -15,6 +14,10 @@ class DevProvider : ContentProvider() {
             c.startActivity(
                 Intent(c, DevHomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
+        }
+        runCatching {
+            com.whale.hand.agent.FeatureFlags.set(ctx, "tree_crop", true)
+            com.whale.hand.agent.FeatureFlags.set(ctx, "page_summary", true)
         }
         return true
     }

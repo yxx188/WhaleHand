@@ -2,11 +2,6 @@ package com.whale.hand.agent
 
 import org.json.JSONObject
 
-/**
- * 思考强度：5 档通用方案。
- * 通用底座 = 提示词后缀 + max_tokens 上限（任何 OpenAI 兼容模型都生效）；
- * 原生参数 = 只有模型档案声明了 thinkingMode 才叠加，失败也不影响可用性。
- */
 object Effort {
 
     const val LIGHT = 0
@@ -35,12 +30,6 @@ object Effort {
 
     fun promptSuffix(level: Int): String = promptSuffixes[coerce(level)]
 
-    /**
-     * 原生参数叠加（可选）：
-     * - deepseek：thinking: {type: disabled / adaptive / enabled}
-     * - effort：reasoning_effort: minimal / low / medium / high / high
-     * - none：不附加
-     */
     fun nativeBody(thinkingMode: String, level: Int): JSONObject? {
         if (level !in LIGHT..ULTRA) return null
         return when (thinkingMode) {

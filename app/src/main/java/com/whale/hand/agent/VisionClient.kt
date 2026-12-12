@@ -6,12 +6,13 @@ import org.json.JSONObject
 
 object VisionClient {
 
-    /**
-     * @param context    上一步动作与结果，给识别器一点背景
-     * @param lookingFor 本次关心的目标（完成判定），让它重点看有没有出现
-     */
+    private val SUMMARY_WORDS = arrayOf(
+        "总结", "概括", "讲了什么", "内容是什么", "介绍", "说说", "大致", "整体", "剧情", "故事"
+    )
+
     fun describe(jpeg: ByteArray, context: String = "", lookingFor: String = ""): String {
-        val key = AgentConfig.visionKey
+        val profile = ModelStore.activeVisionProfile()
+        val key = profile?.apiKey?.takeIf { it.isNotBlank() } ?: AgentConfig.visionKey
         require(key.isNotBlank()) { "视觉外挂的 Key 没填" }
         val b64 = Base64.encodeToString(jpeg, Base64.NO_WRAP)
 
@@ -27,6 +28,46 @@ ${focus}${if (context.isBlank()) "" else "补充背景：" + context}
 只描述你看到的内容，不要给操作建议。200 字以内。
 """.trimIndent()
 
+        return postVision(profile, key, prompt, b64)
+    }
+
+    fun describeVideoFrame(jpeg: ByteArray, timeSec: Int, totalSec: Int, userQuestion: String): String {
+        val profile = ModelStore.activeVisionProfile()
+        val key = profile?.apiKey?.takeIf { it.isNotBlank() } ?: AgentConfig.visionKey
+        require(key.isNotBlank()) { "视觉外挂的 Key 没填" }
+        val b64 = Base64.encodeToString(jpeg, Base64.NO_WRAP)
+
+        val ask = if (userQuestion.isBlank()) "" else
+            "\n用户的问题是：「" + userQuestion.take(200) + "」\n如果画面里有能回答它的线索（人物、出处、字幕、标题），请重点描述。"
+        val novel = isSummaryQuestion(userQuestion)
+        val style = if (novel) {
+            "请用写小说的口吻描述这一帧的画面（有画面感、有情节感，像小说叙述）：\n"
+        } else {
+            ""
+        }
+        val tail = if (novel) {
+            "把这些要素串成一段叙述，不要分条罗列。"
+        } else {
+            "尽量详细描述看到的内容，不要给操作建议。"
+        }
+        val prompt = """
+你在看一段视频的画面（第 ${timeSec} 秒 / 全片 ${totalSec} 秒）。
+${style}请用中文描述这一帧：
+1. 画面里有哪些人物/角色：外貌、发色、服装、显著特征
+2. 场景和环境（室内/室外、什么场所）
+3. 画面上出现的文字、标题、字幕、水印（逐字抄下来）
+4. 如果你能认出角色或作品，直接说出名字；认不出就只描述特征$ask
+$tail
+""".trimIndent()
+        return postVision(profile, key, prompt, b64)
+    }
+
+    private fun isSummaryQuestion(question: String): Boolean {
+        if (question.isBlank()) return false
+        return SUMMARY_WORDS.any { question.contains(it) }
+    }
+
+    private fun postVision(profile: ModelProfile?, key: String, prompt: String, b64: String): String {
         val content = JSONArray().apply {
             put(JSONObject().put("type", "text").put("text", prompt))
             put(
@@ -35,15 +76,18 @@ ${focus}${if (context.isBlank()) "" else "补充背景：" + context}
             )
         }
 
+        val model = profile?.model?.takeIf { it.isNotBlank() } ?: AgentConfig.visionModel
+        val url = profile?.apiUrl?.takeIf { it.isNotBlank() } ?: AgentConfig.visionUrl
+
         val body = JSONObject().apply {
-            put("model", AgentConfig.visionModel)
+            put("model", model)
             put("temperature", 0.1)
             put("messages", JSONArray().put(
                 JSONObject().put("role", "user").put("content", content)
             ))
         }.toString()
 
-        val raw = LlmClient.postJson(AgentConfig.visionUrl, key, body)
+        val raw = LlmClient.postJson(url, key, body)
         return JSONObject(raw)
             .getJSONArray("choices").getJSONObject(0)
             .getJSONObject("message").getString("content")

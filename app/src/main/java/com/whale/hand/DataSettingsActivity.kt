@@ -3,21 +3,19 @@ package com.whale.hand
 import android.app.AlertDialog
 import android.content.Intent
 import android.os.Bundle
-import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.widget.Button
-import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import com.whale.hand.agent.AgentConfig
-import com.whale.hand.agent.AppRules
 import com.whale.hand.agent.ConfigStore
 import com.whale.hand.agent.ExperienceStore
 import com.whale.hand.agent.MemoryStore
+import com.whale.hand.agent.PackageStore
+import com.whale.hand.agent.PageMatcher
 import com.whale.hand.agent.SkillStore
 import com.whale.hand.agent.ToolBridge
 import com.whale.hand.chat.ChatStore
@@ -29,11 +27,6 @@ import java.util.Date
 import java.util.Locale
 import kotlin.concurrent.thread
 
-/**
- * 数据与工具：长期记忆编辑 / 记忆导入导出 / 配置导入导出 / 一键配置 /
- * Termux 命令权限 / 清空聊天记录。
- * 逻辑全部从 2.0 的 SettingsActivity 原样搬过来。
- */
 class DataSettingsActivity : AppCompatActivity() {
 
     companion object {
@@ -64,6 +57,17 @@ class DataSettingsActivity : AppCompatActivity() {
             toast(if (ok) "已导出脱敏配置（不含 Key）" else "导出失败")
         }
 
+    private val importPackageLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri == null) return@registerForActivityResult
+            toast("正在导入包体…")
+            thread(name = "whale-pkg-import") {
+                val err = PackageStore.import(this, uri)
+                PageMatcher.invalidate()
+                runOnUiThread { toast(if (err == null) "包体导入成功" else err) }
+            }
+        }
+
     private val importConfigLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri == null) return@registerForActivityResult
@@ -78,7 +82,7 @@ class DataSettingsActivity : AppCompatActivity() {
             if (n <= 0) {
                 toast("这份文件里没有认识的配置字段")
             } else {
-                OverlayManager.setBarEnabled(AgentConfig.floatingInput)
+                OverlayManager.syncFromConfig()
                 toast("已导入 " + n + " 项配置")
             }
         }
@@ -108,6 +112,10 @@ class DataSettingsActivity : AppCompatActivity() {
         binding.btnBundleIO.setOnClickListener { v ->
             haptic(v)
             startActivity(Intent(this, BackupActivity::class.java))
+        }
+        binding.btnPkgImport.setOnClickListener { v ->
+            haptic(v)
+            importPackageLauncher.launch(arrayOf("*/*"))
         }
         binding.btnClearChat.setOnClickListener { v -> haptic(v); confirmClearChat() }
     }
@@ -141,8 +149,6 @@ class DataSettingsActivity : AppCompatActivity() {
             }
         }
     }
-
-    // ---------------- 配置导入导出 / 一键配置 ----------------
 
     private fun confirmOneTap() {
         if (!ConfigStore.canOneTap()) {
@@ -207,40 +213,6 @@ class DataSettingsActivity : AppCompatActivity() {
                 ChatStore.clearAll(this)
                 ChatStore.setCurrentSession(this, "")
                 toast("聊天记录已清空")
-            }
-            .setNegativeButton("取消", null)
-            .show()
-    }
-
-    // ---------------- 黑名单 ----------------
-
-    private fun showRulesDialog() {
-        val d = resources.displayMetrics.density
-        val pad = (16 * d).toInt()
-        val edit = EditText(this).apply {
-            setText(AppRules.blocked.joinToString("\n"))
-            hint = "一行一个包名"
-            gravity = Gravity.TOP
-            minLines = 6
-        }
-        val wrap = ScrollView(this).apply {
-            setPadding(pad, pad, pad, 0)
-            addView(edit)
-        }
-        AlertDialog.Builder(this)
-            .setTitle("黑名单（这些应用里不执行操作）")
-            .setView(wrap)
-            .setPositiveButton("保存") { _, _ ->
-                val pkgs = edit.text.toString().lines()
-                    .map { it.trim() }
-                    .filter { it.isNotBlank() }
-                    .toSet()
-                AppRules.blocked = pkgs
-                toast("已保存 " + pkgs.size + " 个包名")
-            }
-            .setNeutralButton("恢复默认") { _, _ ->
-                AppRules.reset()
-                toast("已恢复默认")
             }
             .setNegativeButton("取消", null)
             .show()

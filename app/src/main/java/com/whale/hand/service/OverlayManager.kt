@@ -1,6 +1,7 @@
 package com.whale.hand.service
 
 import android.accessibilityservice.AccessibilityService
+import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
@@ -21,27 +22,24 @@ import android.view.WindowInsets
 import android.view.LayoutInflater
 import android.view.View
 import android.view.WindowManager
+import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import android.widget.ProgressBar
 import android.widget.TextView
 import com.whale.hand.R
 import com.whale.hand.agent.AgentConfig
 
-/**
- * 悬浮条：顶部居中固定，四态显示。
- * 空闲 → 「等待您的请求」，点一下变成输入框并弹出键盘。
- * 输入 → 输入框 + 发送按钮。
- * 运行 → 显示当前步骤，右侧停止。
- * 等待 → 显示 AI 的提示，右侧变「继续」。
- */
 object OverlayManager {
 
     private const val MODE_IDLE = 0
     private const val MODE_INPUT = 1
     private const val MODE_RUNNING = 2
     private const val MODE_WAITING = 3
+    private const val MODE_TOOL = 4
 
     @Volatile
     var onStopClick: (() -> Unit)? = null
@@ -49,7 +47,6 @@ object OverlayManager {
     @Volatile
     var onResumeClick: (() -> Unit)? = null
 
-    /** 用户从悬浮条提交目标 */
     @Volatile
     var onSubmit: ((String) -> Unit)? = null
 
@@ -68,10 +65,7 @@ object OverlayManager {
 
     private var lastText = "等待您的请求"
 
-    /** 彩蛋：无限制模式下悬浮条描边变红，一局一换 */
     @Volatile private var dangerMode = false
-
-    // ---------------- 生命周期 ----------------
 
     fun attach(svc: AccessibilityService) {
         service = svc
@@ -89,8 +83,6 @@ object OverlayManager {
         }
     }
 
-    // ---------------- 开关 / 任务状态 ----------------
-
     fun setBarEnabled(enabled: Boolean) {
         mainHandler.post {
             wantVisible = enabled
@@ -105,13 +97,23 @@ object OverlayManager {
         }
     }
 
-    /** 彩蛋：无限制模式时把悬浮条换成红描边；关掉再换回来 */
     fun setDanger(on: Boolean) {
         dangerMode = on
         mainHandler.post {
             barView?.setBackgroundResource(
                 if (on) R.drawable.bg_overlay_danger else R.drawable.bg_overlay
             )
+        }
+    }
+
+    fun syncFromConfig() {
+        setBarEnabled(AgentConfig.floatingInput)
+        setDanger(AgentConfig.unlimited)
+        refreshDotPosition()
+        if (AgentConfig.previewEnabled) {
+            mainHandler.post { markerView?.invalidate() }
+        } else {
+            hideMarker()
         }
     }
 
@@ -143,20 +145,38 @@ object OverlayManager {
         }
     }
 
-    fun update(text: String) {
+    private var lastBarTarget = -1
+    private var barAnimator: ObjectAnimator? = null
+
+    fun updateProgress(text: String, step: Int, total: Int) {
         mainHandler.post {
             if (mode != MODE_RUNNING) return@post
             lastText = text
-            barView?.findViewById<TextView>(R.id.tvOverlayText)?.text = text
+            val tv = barView?.findViewById<TextView>(R.id.tvOverlayText)
+            if (tv != null && tv.text?.toString() != text) tv.text = text
+            val pb = barView?.findViewById<ProgressBar>(R.id.pbOverlayProgress) ?: return@post
+            if (total > 1) {
+                if (pb.visibility != View.VISIBLE) {
+                    pb.visibility = View.VISIBLE
+                    pb.max = total
+                }
+                if (pb.max != total) pb.max = total
+                val target = step.coerceIn(0, total)
+                if (target != lastBarTarget && pb.progress != target) {
+                    lastBarTarget = target
+                    barAnimator?.cancel()
+                    barAnimator = ObjectAnimator.ofInt(pb, "progress", pb.progress, target).apply {
+                        duration = 300L
+                        interpolator = AccelerateDecelerateInterpolator()
+                    }
+                    barAnimator?.start()
+                }
+            } else {
+                pb.visibility = View.GONE
+            }
         }
     }
 
-    // ---------------- 输入态 ----------------
-
-    /**
-     * 进入输入态：把悬浮窗切成可聚焦、弹键盘。
-     * 注意不能换成 Activity —— 那会把用户当前用的 App 切走。
-     */
     fun enterInputMode() {
         mainHandler.post {
             val ctx = service ?: return@post
@@ -189,7 +209,6 @@ object OverlayManager {
         }
     }
 
-    /** 退出输入态，恢复不可聚焦 */
     fun exitInputMode() {
         if (mode != MODE_INPUT) return
         val v = barView
@@ -228,9 +247,6 @@ object OverlayManager {
         onSubmit?.invoke(text)
     }
 
-
-    // ---------------- 截图时临时隐藏 ----------------
-
     fun setStatusVisible(visible: Boolean) {        mainHandler.post {
             if (visible) {
                 if (wantVisible) {
@@ -244,8 +260,6 @@ object OverlayManager {
     }
 
     fun isStatusVisible(): Boolean = statusVisible
-
-    // ---------------- AI 动作保护 ----------------
 
     fun beginAgentAction(x: Int, y: Int) {
         mainHandler.post {
@@ -262,8 +276,6 @@ object OverlayManager {
             }
         }
     }
-
-    // ---------------- 等待用户 ----------------
 
     fun showWaiting(text: String) {
         mainHandler.post {
@@ -285,7 +297,51 @@ object OverlayManager {
         }
     }
 
-    // ---------------- 悬浮条本身 ----------------
+    private var toolButtonText = "确定"
+
+    @Volatile
+    var onToolButton: (() -> Unit)? = null
+
+    fun showToolMode(title: String, buttonText: String) {
+        mainHandler.post {
+            if (mode == MODE_INPUT) restoreNotFocusable()
+            wantVisible = true
+            mode = MODE_TOOL
+            toolButtonText = buttonText
+            lastText = title
+            if (barView == null) addBar()
+            applyMode()
+        }
+    }
+
+    fun updateToolMode(title: String, buttonText: String) {
+        mainHandler.post {
+            if (mode != MODE_TOOL) return@post
+            toolButtonText = buttonText
+            lastText = title
+            val v = barView ?: return@post
+            v.findViewById<TextView>(R.id.tvOverlayText)?.text = title
+            v.findViewById<TextView>(R.id.btnOverlayStop)?.text = buttonText
+        }
+    }
+
+    fun hideForCapture() {
+        mainHandler.post { barView?.visibility = View.INVISIBLE }
+    }
+
+    fun showAfterCapture() {
+        mainHandler.post { barView?.visibility = View.VISIBLE }
+    }
+
+    fun exitToolMode() {
+        mainHandler.post {
+            if (mode != MODE_TOOL) return@post
+            mode = MODE_IDLE
+            lastText = "等待您的请求"
+            onToolButton = null
+            applyMode()
+        }
+    }
 
     private fun addBar() {
         if (barView != null) return
@@ -336,6 +392,7 @@ object OverlayManager {
                     tv?.text = lastText
                     onResumeClick?.invoke()
                 }
+                MODE_TOOL -> onToolButton?.invoke()
                 else -> {
                     lastText = "正在停止…"
                     tv?.text = lastText
@@ -400,16 +457,12 @@ object OverlayManager {
             .start()
     }
 
-    // ---------------- 空闲自动收纳 ----------------
-
     @Volatile
     private var autoCollapse: Runnable? = null
 
-    /** 键盘是否真的出现过（用来避免刚进输入态就被误判成「键盘已收起」） */
     @Volatile
     private var imeSeen = false
 
-    /** 空闲 8 秒后自动收成小圆 */
     private fun scheduleAutoCollapse() {
         cancelAutoCollapse()
         if (mode != MODE_IDLE || !AgentConfig.floatingInput || barView == null) return
@@ -423,19 +476,15 @@ object OverlayManager {
         autoCollapse = null
     }
 
-    // ---------------- 收纳成小圆（P2-⑤） ----------------
-
     @Volatile
     private var dotView: View? = null
     private var dotParams: WindowManager.LayoutParams? = null
 
-    /** 条 → 小圆：可上下拖动改高度，点一下展开 */
     fun collapseToDot() {
         mainHandler.post {
             val ctx = service ?: return@post
             val w = wm ?: return@post
             cancelAutoCollapse()
-            // 必须立即移除：带动画会有 140ms 的「条和小圆同时存在」
             removeBar(false)
             if (dotView != null) return@post
 
@@ -449,11 +498,9 @@ object OverlayManager {
                         WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT
             ).apply {
-                // 顶部居中：默认压在摄像头挖孔上；dotY 从屏幕顶算起，0 就是最上面
                 gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
                 x = 0
                 y = dp(AgentConfig.dotY)
-                // 关键：不再被状态栏 inset 往下推，也允许画进挖孔区域
                 fitInsetsTypes = 0
                 layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
@@ -495,7 +542,6 @@ object OverlayManager {
         }
     }
 
-    /** 设置页滑杆改动后，把已经在屏上的小圆挪过去 */
     fun refreshDotPosition() {
         mainHandler.post {
             val w = wm ?: return@post
@@ -506,7 +552,6 @@ object OverlayManager {
         }
     }
 
-    /** 小圆 → 条 */
     fun expandFromDot() {
         mainHandler.post {
             removeDot()
@@ -552,6 +597,9 @@ object OverlayManager {
 
         tv?.visibility = if (mode == MODE_INPUT) View.GONE else View.VISIBLE
         et?.visibility = if (mode == MODE_INPUT) View.VISIBLE else View.GONE
+        if (mode != MODE_RUNNING) {
+            v.findViewById<ProgressBar>(R.id.pbOverlayProgress)?.visibility = View.GONE
+        }
 
         if (mode != MODE_INPUT) tv?.text = lastText
 
@@ -561,6 +609,7 @@ object OverlayManager {
         btn?.text = when (mode) {
             MODE_INPUT -> "发送"
             MODE_WAITING -> "继续"
+            MODE_TOOL -> toolButtonText
             else -> "停止"
         }
         statusVisible = true
@@ -579,8 +628,6 @@ object OverlayManager {
         val d = service?.resources?.displayMetrics?.density ?: 3f
         return (v * d).toInt()
     }
-
-    // ---------------- 动作预览 ----------------
 
     private fun ensureMarker(): ClickMarkerView? {
         markerView?.let { return it }
@@ -601,7 +648,6 @@ object OverlayManager {
             gravity = Gravity.TOP or Gravity.START
             x = 0
             y = 0
-            // 关键：全屏预览层不能被系统栏 inset 下推，否则所有坐标整体偏移
             fitInsetsTypes = 0
             layoutInDisplayCutoutMode =
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
@@ -617,6 +663,15 @@ object OverlayManager {
         mainHandler.post {
             ensureMarker()?.setTap(x.toFloat(), y.toFloat(), label)
         }
+    }
+
+    fun pressMark() {
+        if (AgentConfig.previewStyle == 3) return
+        mainHandler.post { markerView?.press() }
+    }
+
+    fun releaseMark() {
+        mainHandler.post { markerView?.release() }
     }
 
     fun showSwipe(x1: Int, y1: Int, x2: Int, y2: Int, label: String? = null) {
@@ -637,16 +692,21 @@ object OverlayManager {
     }
 }
 
-/**
- * 全屏半透明预览层。
- * 样式：0 圆圈+十字，1 只有十字，2 高亮方框，3 不显示。
- */
 class ClickMarkerView(context: Context) : View(context) {
 
     private var tapPoint: PointF? = null
     private var label: String? = null
     private var swipeFrom: PointF? = null
     private var swipeTo: PointF? = null
+
+    private var drawX = 0f
+    private var drawY = 0f
+    private var appeared = false
+    private var appearScale = 1f
+    private var pressScale = 1f
+    private var moveAnim: ValueAnimator? = null
+    private var popAnim: ValueAnimator? = null
+    private var pressAnim: ValueAnimator? = null
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -663,7 +723,6 @@ class ClickMarkerView(context: Context) : View(context) {
         setShadowLayer(8f, 0f, 2f, Color.parseColor("#B3000000"))
     }
 
-    /** 坐标数字（类似开发者选项「指针位置」） */
     private val coordPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(0xE6, 255, 255, 255)
         textSize = 26f
@@ -684,6 +743,14 @@ class ClickMarkerView(context: Context) : View(context) {
         swipeFrom = null
         swipeTo = null
         startPulse()
+        if (!appeared) {
+            appeared = true
+            drawX = x
+            drawY = y
+            playPop()
+        } else {
+            playMove(drawX, drawY, x, y)
+        }
         invalidate()
     }
 
@@ -694,6 +761,62 @@ class ClickMarkerView(context: Context) : View(context) {
         tapPoint = null
         startPulse()
         invalidate()
+    }
+
+    private fun playPop() {
+        popAnim?.cancel()
+        appearScale = 0.6f
+        popAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 220
+            interpolator = OvershootInterpolator(0.9f)
+            addUpdateListener {
+                val f = it.animatedValue as Float
+                appearScale = 0.6f + 0.4f * f
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    private fun playMove(fromX: Float, fromY: Float, toX: Float, toY: Float) {
+        moveAnim?.cancel()
+        moveAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 260
+            interpolator = AccelerateDecelerateInterpolator()
+            addUpdateListener {
+                val f = it.animatedValue as Float
+                drawX = fromX + (toX - fromX) * f
+                drawY = fromY + (toY - fromY) * f
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    fun press() {
+        pressAnim?.cancel()
+        pressAnim = ValueAnimator.ofFloat(pressScale, 0.72f).apply {
+            duration = 140
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                pressScale = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    fun release() {
+        pressAnim?.cancel()
+        pressAnim = ValueAnimator.ofFloat(pressScale, 1f).apply {
+            duration = 180
+            interpolator = OvershootInterpolator(0.6f)
+            addUpdateListener {
+                pressScale = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
     }
 
     private fun startPulse() {
@@ -715,6 +838,12 @@ class ClickMarkerView(context: Context) : View(context) {
     override fun onDetachedFromWindow() {
         animator?.cancel()
         animator = null
+        moveAnim?.cancel()
+        moveAnim = null
+        popAnim?.cancel()
+        popAnim = null
+        pressAnim?.cancel()
+        pressAnim = null
         super.onDetachedFromWindow()
     }
 
@@ -728,7 +857,13 @@ class ClickMarkerView(context: Context) : View(context) {
         fillPaint.color = Color.argb(0x4D, Color.red(base), Color.green(base), Color.blue(base))
         strokePaint.color = Color.argb(0xCC, Color.red(base), Color.green(base), Color.blue(base))
 
-        tapPoint?.let { p ->
+        if (tapPoint != null) {
+            val p = PointF(drawX, drawY)
+            val s = (appearScale * pressScale).coerceAtLeast(0.1f)
+            canvas.save()
+            canvas.translate(p.x, p.y)
+            canvas.scale(s, s)
+            canvas.translate(-p.x, -p.y)
             when (style) {
                 0 -> {
                     val r = 46f + 12f * pulse
@@ -754,6 +889,7 @@ class ClickMarkerView(context: Context) : View(context) {
                     drawCoords(canvas, p.x, p.y, half + 8f)
                 }
             }
+            canvas.restore()
         }
 
         val f = swipeFrom
@@ -770,7 +906,6 @@ class ClickMarkerView(context: Context) : View(context) {
         }
     }
 
-    /** 在标记点下方（空间不够就上方）画坐标数字，方便核对落点 */
     private fun drawCoords(canvas: Canvas, x: Float, y: Float, offset: Float) {
         val text = x.toInt().toString() + ", " + y.toInt().toString()
         val below = y + offset + 40f

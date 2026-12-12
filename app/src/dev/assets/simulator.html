@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>包体模拟器</title>
+<style>
+body{margin:0;font-family:system-ui,sans-serif;background:#111;color:#eee;display:flex;height:100vh}
+#side{width:300px;background:#1a1a1a;padding:10px;overflow:auto;border-right:1px solid #333}
+#main{flex:1;display:flex;flex-direction:column;align-items:center;overflow:auto;padding:10px}
+#canvas{position:relative;flex:none}
+#screen{display:block;width:420px;user-select:none}
+.hot{position:absolute;background:rgba(0,229,255,.18);border:1px solid rgba(0,229,255,.7);cursor:pointer;box-sizing:border-box}
+.hot:hover{background:rgba(255,213,79,.35);border-color:#FFD54F}
+.hot.input{background:rgba(255,82,82,.2);border-color:#ff5252}
+.hot.used{background:rgba(0,230,118,.25);border-color:#00e676}
+h3{margin:8px 0;font-size:14px;color:#8be9fd}
+select,button{background:#222;color:#eee;border:1px solid #444;padding:4px 8px;border-radius:6px;font-size:13px}
+button{cursor:pointer;margin-top:6px}
+.edge{background:#222;padding:6px 8px;border-radius:6px;margin:6px 0;font-size:12px}
+.tag{color:#8be9fd}
+</style></head><body>
+<div id="side">
+<h3>页面</h3><select id="pageSel"></select>
+<h3>导航边（点热区生成）</h3>
+<div id="edges"></div>
+<button onclick="exportJson()">保存到手机</button>
+<button onclick="clearEdges()">清空</button>
+<p style="font-size:12px;color:#888;margin-top:14px">点截图青色热区 → 选「去哪个页面」→ 生成边。绿色=已有边，红色=输入框。</p>
+</div>
+<div id="main"><h3 id="pageTitle"></h3>
+<div id="canvas"><img id="screen"><div id="hots"></div></div></div>
+<script>
+const DATA = __DATA__;
+let edges = DATA.edges || [];
+let curPage = DATA.pages[0] ? DATA.pages[0].id : null;
+const pageMap = {}; DATA.pages.forEach(p => pageMap[p.id] = p);
+const sel = document.getElementById('pageSel');
+DATA.pages.forEach(p => { const o = document.createElement('option'); o.value = p.id; o.textContent = p.name + ' (' + p.id + ')'; sel.appendChild(o); });
+sel.value = curPage;
+sel.onchange = () => { curPage = sel.value; render(); };
+
+function render(){
+  const p = pageMap[curPage];
+  document.getElementById('pageTitle').textContent = p.name + ' · ' + p.id;
+  const img = document.getElementById('screen');
+  img.src = p.img;
+  const scale = 420 / p.width;
+  img.style.height = (p.height * scale) + 'px';
+  const hots = document.getElementById('hots');
+  hots.innerHTML = '';
+  hots.style.position = 'absolute'; hots.style.left='0'; hots.style.top='0'; hots.style.width='100%'; hots.style.height='100%';
+  p.nodes.forEach(n => {
+    if (n.kind === 'TEXT') return;
+    const d = document.createElement('div');
+    d.className = 'hot' + (n.kind === 'INPUT' ? ' input' : '');
+    const l = (n.cx - n.w/2) * scale, t = (n.cy - n.h/2) * scale;
+    d.style.left = l + 'px'; d.style.top = t + 'px';
+    d.style.width = (n.w * scale) + 'px'; d.style.height = (n.h * scale) + 'px';
+    d.title = '#' + n.id + ' ' + n.kind + ' ' + n.text;
+    if (edges.find(e => e.from === curPage && e.srcId === n.id)) d.classList.add('used');
+    d.onclick = (ev) => onHot(n, ev);
+    hots.appendChild(d);
+  });
+}
+
+function onHot(n, ev){
+  ev.stopPropagation();
+  const opts = DATA.pages.map(p => p.id).filter(id => id !== curPage);
+  const target = prompt('点「' + (n.text || ('#'+n.id)) + '」后去哪个页面？可用：' + (opts.join(' / ') || '(无)') + '（输入页面 id，留空取消）');
+  if (!target) return;
+  if (!pageMap[target]) { alert('页面不存在：' + target); return; }
+  edges = edges.filter(e => !(e.from === curPage && e.srcId === n.id));
+  edges.push({ from: curPage, srcId: n.id, srcText: n.text, to: target });
+  renderEdges(); render();
+}
+
+function renderEdges(){
+  const box = document.getElementById('edges');
+  box.innerHTML = '';
+  edges.forEach(e => {
+    const d = document.createElement('div');
+    d.className = 'edge';
+    d.innerHTML = '<span class=tag>' + e.from + '</span> --[' + (e.srcText || ('#'+e.srcId)) + ']--> <span class=tag>' + e.to + '</span>';
+    box.appendChild(d);
+  });
+  if (edges.length === 0) box.innerHTML = '<p style="font-size:12px;color:#666">还没有边</p>';
+}
+
+function exportJson(){
+  const json = JSON.stringify({ edges: edges }, null, 2);
+  if (window.AndroidBridge && window.AndroidBridge.saveEdges) {
+    window.AndroidBridge.saveEdges(json);
+  } else {
+    alert('非 App 环境，无法保存');
+  }
+}
+function clearEdges(){ if (confirm('清空所有边？')) { edges = []; renderEdges(); render(); } }
+
+render();
+</script></body></html>

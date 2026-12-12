@@ -8,14 +8,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/**
- * 配置的导出、导入、首次一键配置。
- *
- * 约定：
- * - 一键配置只在 apiKey 还空着的时候可用，永远不覆盖已有 Key
- * - 导出分两种：完整版带 Key（弹警告）、脱敏版不带 Key
- * - 导入只认认识字段，未知字段忽略，不会把 App 搞崩
- */
 object ConfigStore {
 
     const val DS_URL = "https://api.deepseek.com/v1/chat/completions"
@@ -31,21 +23,17 @@ object ConfigStore {
     private fun prefs(ctx: Context) =
         ctx.getSharedPreferences("whale_config_extra", Context.MODE_PRIVATE)
 
-    /** 启动时读一次，后面 canOneTap 不用再碰磁盘 */
     fun refreshFlag(ctx: Context) {
         oneTapDoneFlag = prefs(ctx).getBoolean(PREF_DONE_ONETAP, false)
     }
 
     fun canOneTap(): Boolean = AgentConfig.apiKey.isBlank() && !oneTapDoneFlag
 
-    /**
-     * 只填地址和模型，不动 Key。
-     * @return false 表示已经有 Key 或已经用过，什么都没改
-     */
     fun applyOneTap(ctx: Context): Boolean {
         if (!canOneTap()) return false
         AgentConfig.apiUrl = DS_URL
         AgentConfig.model = DS_MODEL
+        ModelStore.upsertCurrent(apiUrl = DS_URL, model = DS_MODEL)
         AgentConfig.visionUrl = DS_VISION_URL
         AgentConfig.visionModel = DS_VISION_MODEL
         prefs(ctx).edit().putBoolean(PREF_DONE_ONETAP, true).apply()
@@ -81,7 +69,6 @@ object ConfigStore {
         root.put("floatingInput", AgentConfig.floatingInput)
         root.put("recordEpisodes", AgentConfig.recordEpisodes)
 
-        // 记忆中心：注入口径与过程记录保留期（JSON 名与 SharedPreferences key 同名）
         root.put("memory_task_limit", AgentConfig.memoryTaskLimit)
         root.put("memory_chat_limit", AgentConfig.memoryChatLimit)
         root.put("memory_show_level", AgentConfig.memoryShowLevel)
@@ -94,17 +81,18 @@ object ConfigStore {
         return root.toString(2)
     }
 
-    /**
-     * @return 实际写入的字段数，0 表示这份文件一个认识的字段都没有
-     */
     fun importJson(raw: String): Int {
         val o = runCatching { JSONObject(raw) }.getOrNull() ?: return 0
         var n = 0
+        var newApiUrl: String? = null
+        var newApiKey: String? = null
+        var newModel: String? = null
 
         if (o.has("apiUrl")) {
             val v = o.optString("apiUrl").trim()
             if (v.isNotEmpty()) {
                 AgentConfig.apiUrl = v
+                newApiUrl = v
                 n++
             }
         }
@@ -112,6 +100,7 @@ object ConfigStore {
             val v = o.optString("apiKey").trim()
             if (v.isNotEmpty()) {
                 AgentConfig.apiKey = v
+                newApiKey = v
                 n++
             }
         }
@@ -119,8 +108,12 @@ object ConfigStore {
             val v = o.optString("model").trim()
             if (v.isNotEmpty()) {
                 AgentConfig.model = v
+                newModel = v
                 n++
             }
+        }
+        if (newApiUrl != null || newApiKey != null || newModel != null) {
+            ModelStore.upsertCurrent(newApiUrl, newApiKey, newModel)
         }
         if (o.has("visionUrl")) {
             val v = o.optString("visionUrl").trim()
@@ -169,7 +162,6 @@ object ConfigStore {
             n++
         }
 
-        // 兼容两种写法：memory_task_limit 与 memoryTaskLimit，都认
         if (o.has("memory_task_limit") || o.has("memoryTaskLimit")) {
             AgentConfig.memoryTaskLimit = o.optInt(
                 "memory_task_limit",

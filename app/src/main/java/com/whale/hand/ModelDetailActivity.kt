@@ -15,11 +15,6 @@ import com.whale.hand.agent.ModelProfile
 import com.whale.hand.agent.ModelStore
 import com.whale.hand.databinding.ActivityModelDetailBinding
 
-/**
- * 模型详情：一个页面三种状态。
- * - 新建：Intent 带 EXTRA_MODE = MODE_NEW
- * - 查看 / 编辑：Intent 带 EXTRA_ID；默认查看态，右上角「编辑」切编辑态
- */
 class ModelDetailActivity : AppCompatActivity() {
 
     companion object {
@@ -99,8 +94,6 @@ class ModelDetailActivity : AppCompatActivity() {
         if (state == ST_VIEW) refresh()
     }
 
-    // ---------------- 渲染 ----------------
-
     private fun editable(): Boolean = state != ST_VIEW
 
     private fun refresh() {
@@ -149,6 +142,7 @@ class ModelDetailActivity : AppCompatActivity() {
             binding.tvCurrentBadge.text = if (isCurrent) "当前使用" else "未使用"
             binding.tvStateHint.text = when {
                 p.kind == ModelProfile.KIND_VISION -> "视觉外挂模型，不参与主对话"
+        p.kind == ModelProfile.KIND_SMALL -> "小模型：只做单步决策（省 token），不参与主对话"
                 isCurrent -> "聊天正在用这个模型"
                 else -> "聊天正在用别的模型"
             }
@@ -161,7 +155,7 @@ class ModelDetailActivity : AppCompatActivity() {
         binding.btnSetCurrent.visibility = if (state == ST_VIEW) View.VISIBLE else View.GONE
         binding.btnDelete.visibility = if (state == ST_VIEW) View.VISIBLE else View.GONE
         binding.btnCancel.text = if (state == ST_NEW) "取消" else "取消编辑"
-        binding.btnSetCurrent.isEnabled = p != null && p.kind != ModelProfile.KIND_VISION
+        binding.btnSetCurrent.isEnabled = p != null && p.kind != ModelProfile.KIND_VISION && p.kind != ModelProfile.KIND_SMALL
         binding.btnDelete.isEnabled = p != null
     }
 
@@ -179,8 +173,6 @@ class ModelDetailActivity : AppCompatActivity() {
         tv.isSelected = selected
         tv.alpha = if (editable() || selected) 1f else 0.55f
     }
-
-    // ---------------- 交互 ----------------
 
     private fun enterEdit() {
         if (state != ST_VIEW) return

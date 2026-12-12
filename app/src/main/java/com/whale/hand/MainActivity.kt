@@ -15,7 +15,6 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.widget.Button
-import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -24,17 +23,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.whale.hand.agent.AgentConfig
-import com.whale.hand.agent.AgentLoop
 import com.whale.hand.agent.AppRules
 import com.whale.hand.agent.ConfigStore
 import com.whale.hand.agent.MemoryStore
 import com.whale.hand.agent.RootCheck
 import com.whale.hand.agent.TaskLogStore
-import com.whale.hand.chat.ChatMsg
-import com.whale.hand.chat.ChatStore
+import com.whale.hand.agent.TaskRunner
 import com.whale.hand.databinding.ActivityMainBinding
 import com.whale.hand.service.AgentAccessibilityService
-import com.whale.hand.service.FloatingService
 import com.whale.hand.service.OverlayManager
 import java.io.File
 import java.text.SimpleDateFormat
@@ -50,16 +46,26 @@ class MainActivity : AppCompatActivity() {
     }
 
     private lateinit var binding: ActivityMainBinding
-    private var loop: AgentLoop? = null
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-    private var memoryEdit: EditText? = null
 
-    /** 从聊天页进来的会话 id，任务结束后往这个会话回填一条结果 */
     private var chatSession: String? = null
+
+    private val taskListener = object : TaskRunner.Listener {
+        override fun onLog(msg: String) {
+            runOnUiThread { if (!isFinishing && !isDestroyed) appendLog(msg) }
+        }
+
+        override fun onFinish(reason: String, exitReason: String, steps: Int) {
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                appendLog("■ $reason")
+                refreshStatus()
+            }
+        }
+    }
 
     private val notifPerm =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
-
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -68,6 +74,8 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         OverlayManager.onSubmit = { goal -> startGoalFromOverlay(goal) }
+
+        TaskRunner.addListener(taskListener)
 
         ConfigStore.refreshFlag(this)
         binding.tvVersion.text = "让 AI 替你用手点手机 · v${BuildConfig.VERSION_NAME}"
@@ -79,7 +87,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnStart.setOnClickListener { v -> haptic(v); startAgent() }
         binding.btnStop.setOnClickListener { v ->
             haptic(v)
-            loop?.stop()
+            TaskRunner.stop()
             appendLog("已请求停止")
         }
         binding.btnAcc.setOnClickListener { v ->
@@ -99,6 +107,11 @@ class MainActivity : AppCompatActivity() {
         binding.btnClearLog.setOnClickListener { v -> haptic(v); binding.tvLog.text = "" }
         binding.btnCopyLog.setOnClickListener { v -> copyLog(v as TextView) }
         binding.btnHistory.setOnClickListener { v -> haptic(v); showHistoryDialog() }
+        listOf(
+            binding.btnStart, binding.btnStop, binding.btnAcc, binding.btnOverlay,
+            binding.btnSettings, binding.btnHistory, binding.btnBack,
+            binding.btnClearLog, binding.btnCopyLog
+        ).forEach { pressScale(it) }
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
@@ -109,7 +122,6 @@ class MainActivity : AppCompatActivity() {
         applyLaunchIntent(intent)
     }
 
-    /** 从聊天页带目标进来：填进目标框并直接开跑 */
     private fun applyLaunchIntent(intent: Intent?) {
         val goal = intent?.getStringExtra(ChatActivity.EXTRA_GOAL).orEmpty().trim()
         if (goal.isEmpty()) return
@@ -119,7 +131,7 @@ class MainActivity : AppCompatActivity() {
             if (isFinishing || isDestroyed) return@post
             binding.etGoal.setText(goal)
             if (editOnly) return@post
-            if (loop != null) {
+            if (TaskRunner.isRunning()) {
                 toast("已经有任务在跑，目标已填入")
                 return@post
             }
@@ -138,18 +150,33 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshStatus()
-        OverlayManager.setBarEnabled(AgentConfig.floatingInput)
-        OverlayManager.setDanger(AgentConfig.unlimited)
+        OverlayManager.syncFromConfig()
     }
 
-
     override fun onDestroy() {
-        super.onDestroy()
+        TaskRunner.removeListener(taskListener)
+        OverlayManager.onSubmit = null
         if (instance === this) instance = null
+        super.onDestroy()
     }
 
     private fun haptic(v: View) {
         v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+    }
+
+    private fun pressScale(v: View) {
+        v.setOnTouchListener { view, event ->
+            when (event.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN ->
+                    view.animate().scaleX(0.96f).scaleY(0.96f).setDuration(90L)
+                        .setInterpolator(android.view.animation.AccelerateDecelerateInterpolator()).start()
+                android.view.MotionEvent.ACTION_UP,
+                android.view.MotionEvent.ACTION_CANCEL ->
+                    view.animate().scaleX(1f).scaleY(1f).setDuration(120L)
+                        .setInterpolator(android.view.animation.AccelerateDecelerateInterpolator()).start()
+            }
+            false
+        }
     }
 
     private fun refreshStatus() {
@@ -163,19 +190,17 @@ class MainActivity : AppCompatActivity() {
         binding.tvOverlayStatus.text =
             if (ov) "悬浮窗权限：已授权" else "悬浮窗权限：未授权（点下方按钮授权）"
 
-        binding.btnStart.isEnabled = loop == null
-        binding.btnStop.isEnabled = loop != null
-        // 新主/次按钮是 drawable 背景，没有内置禁用着色，补一层透明度表示不可点
-        binding.btnStart.alpha = if (loop == null) 1f else 0.38f
-        binding.btnStop.alpha = if (loop == null) 0.38f else 1f
+        val running = TaskRunner.isRunning()
+        binding.btnStart.isEnabled = !running
+        binding.btnStop.isEnabled = running
+        binding.btnStart.alpha = if (running) 0.38f else 1f
+        binding.btnStop.alpha = if (running) 1f else 0.38f
     }
 
     private fun tintDot(v: View, on: Boolean) {
         val color = ContextCompat.getColor(this, if (on) R.color.success else R.color.danger)
         v.backgroundTintList = ColorStateList.valueOf(color)
     }
-
-    // ---------------- 启动任务 ----------------
 
     private fun startAgent() {
         if (isInMultiWindowMode) {
@@ -230,61 +255,22 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val l = AgentLoop(svc, goal)
-        val logId = TaskLogStore.begin(this, goal)
-        l.onLog = { msg ->
-            runOnUiThread {
-                appendLog(msg)
-                TaskLogStore.line(this, msg)
-            }
-            FloatingService.update(msg)
+        val err = TaskRunner.start(this, goal, chatSession)
+        if (err != null) {
+            toast(err)
+            return
         }
-        l.onFinishDetail = { exitReason, _message, steps ->
-            TaskLogStore.line(this, "■ 结束：$exitReason（$steps 步）")
-            TaskLogStore.end(this, exitReason, steps)
-            val sid = chatSession
-            if (!sid.isNullOrBlank()) {
-                val ok = exitReason == "done"
-                if (ok) {
-                    ChatStore.append(this, sid, ChatMsg("task", "任务完成（" + steps + " 步）"))
-                } else {
-                    val tail = runCatching { TaskLogStore.read(this, logId) }
-                        .getOrDefault("")
-                        .lines()
-                        .filter { it.isNotBlank() }
-                        .takeLast(6)
-                        .joinToString("\n")
-                    val tailBlock = if (tail.isBlank()) "" else "\n最近几步：\n" + tail
-                    val body = "任务没做成：" + exitReason + "（" + steps + " 步）" + tailBlock
-                    ChatStore.append(this, sid, ChatMsg("task", body, task = goal))
-                }
-            }
-        }
-        l.onFinish = { reason ->
-            runOnUiThread {
-                appendLog("■ $reason")
-                loop = null
-                FloatingService.stop(this)
-                refreshStatus()
-            }
-        }
-        loop = l
         appendLog("▶ 目标：$goal")
-        TaskLogStore.line(this, "▶ 目标：$goal")
-        FloatingService.onStopClick = { l.stop() }
-        FloatingService.start(this)
-        l.start()
         refreshStatus()
     }
 
-    /** 悬浮输入框发来的目标 */
     fun startGoalFromOverlay(goal: String) {
         if (isFinishing || isDestroyed) return
 
         runOnUiThread {
             binding.etGoal.setText(goal)
 
-            if (loop != null) {
+            if (TaskRunner.isRunning()) {
                 toast("任务正在运行，目标已填入")
                 return@runOnUiThread
             }
@@ -304,8 +290,6 @@ class MainActivity : AppCompatActivity() {
         binding.tvLog.append("${timeFmt.format(Date())}  $line\n")
     }
 
-    // ---------------- 复制 ----------------
-
     private fun copyLog(v: TextView) {
         val text = binding.tvLog.text.toString()
         if (text.isBlank()) {
@@ -322,10 +306,6 @@ class MainActivity : AppCompatActivity() {
         v.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
         v.postDelayed({ v.text = "复制" }, 1500)
     }
-
-    // ---------------- 外观 ----------------
-
-    // ---------------- 历史任务 ----------------
 
     private fun showHistoryDialog() {
         val list = TaskLogStore.list(this)

@@ -6,10 +6,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-/**
- * 一条记忆分类：内置种子，或 AI / 人工新建的分类。
- * id 是稳定 id（种子是英文常量，新建分类生成 c_xxx），改名不会改变 id。
- */
 data class MemoryCategoryItem(
     val id: String,
     val name: String,
@@ -20,15 +16,6 @@ data class MemoryCategoryItem(
     val updatedAt: Long
 )
 
-/**
- * 分类表：filesDir/categories.json（JSON 数组）。
- *
- * 规则：
- * - 首次使用写入 5 个内置种子（builtin=true / status=official）；内置分类不改名、不删除
- * - AI 在案例学习时提议的新分类先记「候选」，同一个候选第二次被案例命中才转正
- * - 非内置分类封顶 20 个，满了以后 AI 只能选现有分类
- * - 合并 / 删除会批量改 memory.jsonl 和 cases.json 的 cat，改前先备份
- */
 object CategoryStore {
 
     const val STATUS_CANDIDATE = "candidate"
@@ -46,8 +33,6 @@ object CategoryStore {
     private fun file(ctx: Context) = File(ctx.filesDir, FILE_NAME)
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
-
-    // ---------------- 读写 ----------------
 
     private fun parse(o: JSONObject?): MemoryCategoryItem? {
         if (o == null) return null
@@ -79,7 +64,10 @@ object CategoryStore {
                 out.add(item)
             }
             out
-        }.getOrDefault(emptyList())
+        }.getOrElse {
+            Log.e(TAG, "读取 categories.json 失败", it)
+            emptyList()
+        }
     }
 
     private fun save(ctx: Context, list: List<MemoryCategoryItem>) {
@@ -96,11 +84,12 @@ object CategoryStore {
                     put("updatedAt", item.updatedAt)
                 })
             }
-            file(ctx).writeText(arr.toString(2))
-        }
+            if (!AtomicFile.writeText(file(ctx), arr.toString(2))) {
+                Log.e(TAG, "categories.json 写入失败，本次 " + list.size + " 个分类没落盘")
+            }
+        }.onFailure { Log.e(TAG, "categories.json 序列化失败", it) }
     }
 
-    /** 内置分类按契约顺序排前面，新增分类按创建时间排后面 */
     private fun sorted(list: List<MemoryCategoryItem>): List<MemoryCategoryItem> {
         val seedOrder = MemoryCategory.SEEDS.map { it.id }
         return list.sortedWith(
@@ -111,7 +100,6 @@ object CategoryStore {
         )
     }
 
-    /** 首次使用写入 5 个内置种子；已有分类表时什么都不做 */
     fun ensureSeed(ctx: Context) {
         synchronized(lock) {
             if (rawList(ctx).isNotEmpty()) return
@@ -149,13 +137,6 @@ object CategoryStore {
         return list(ctx).firstOrNull { it.id == t || norm(it.name) == n }
     }
 
-    // ---------------- 写 ----------------
-
-    /**
-     * 新建分类。official=true 是人工新建，false 是 AI 候选。
-     * - 名字清洗（去空白/标点、截 6 字）后和已有分类归一化相等 → 直接返回已有分类
-     * - 非内置分类已满 20 个 → 返回 null
-     */
     fun add(
         ctx: Context,
         name: String,
@@ -187,7 +168,6 @@ object CategoryStore {
         item
     }
 
-    /** 候选分类转正（同一个候选被第二张案例命中时调用） */
     fun promote(ctx: Context, id: String): Boolean = synchronized(lock) {
         ensureSeed(ctx)
         val list = rawList(ctx).toMutableList()
@@ -200,10 +180,6 @@ object CategoryStore {
         true
     }
 
-    /**
-     * 改名。cat 里存的是稳定 id，改名不用改记忆 / 案例的引用，只改分类表的 name。
-     * 内置种子也可以改名（规则分类器仍然认它的英文 id）。
-     */
     fun rename(ctx: Context, id: String, newName: String): Boolean = synchronized(lock) {
         ensureSeed(ctx)
         val clean = cleanName(newName) ?: return@synchronized false
@@ -219,10 +195,6 @@ object CategoryStore {
         true
     }
 
-    /**
-     * 把 fromId 合并进 toId：先备份，再批量改 memory.jsonl / cases.json 的 cat，
-     * 最后从分类表里删掉 fromId（被合并方可以是内置种子，条目会跟着走）。
-     */
     fun merge(ctx: Context, fromId: String, toId: String): Boolean = synchronized(lock) {
         ensureSeed(ctx)
         if (fromId == toId) return@synchronized false
@@ -232,8 +204,14 @@ object CategoryStore {
         if (fromIdx < 0 || toIdx < 0) return@synchronized false
         MemoryBackup.snapshot(ctx, "memory")
         MemoryBackup.snapshot(ctx, "cases")
-        val memOk = rewriteMemoryCat(ctx, fromId, toId)
-        val caseOk = rewriteCasesCat(ctx, fromId, toId)
+        var memOk = false
+        var caseOk = false
+        synchronized(MemoryStore.LOCK) {
+            synchronized(ExperienceStore.LOCK) {
+                memOk = rewriteMemoryCat(ctx, fromId, toId)
+                caseOk = rewriteCasesCat(ctx, fromId, toId)
+            }
+        }
         if (!memOk || !caseOk) return@synchronized false
         list.removeAt(fromIdx)
         val newToIdx = list.indexOfFirst { it.id == toId }
@@ -244,7 +222,6 @@ object CategoryStore {
         true
     }
 
-    /** 删除分类：它下面的记忆/案例落回「其他」。内置分类不能删。 */
     fun delete(ctx: Context, id: String): Boolean = synchronized(lock) {
         ensureSeed(ctx)
         val list = rawList(ctx).toMutableList()
@@ -254,17 +231,20 @@ object CategoryStore {
         MemoryBackup.snapshot(ctx, "categories")
         MemoryBackup.snapshot(ctx, "memory")
         MemoryBackup.snapshot(ctx, "cases")
-        val memOk = rewriteMemoryCat(ctx, id, MemoryCategory.MISC)
-        val caseOk = rewriteCasesCat(ctx, id, MemoryCategory.MISC)
+        var memOk = false
+        var caseOk = false
+        synchronized(MemoryStore.LOCK) {
+            synchronized(ExperienceStore.LOCK) {
+                memOk = rewriteMemoryCat(ctx, id, MemoryCategory.MISC)
+                caseOk = rewriteCasesCat(ctx, id, MemoryCategory.MISC)
+            }
+        }
         if (!memOk || !caseOk) return@synchronized false
         list.removeAt(idx)
         save(ctx, list)
         true
     }
 
-    // ---------------- 统计 / 提示 ----------------
-
-    /** 该分类下的记忆条数 + 案例张数 */
     fun usageCount(ctx: Context, id: String): Int {
         val key = id.trim()
         if (key.isEmpty()) return 0
@@ -276,25 +256,17 @@ object CategoryStore {
         return n
     }
 
-    /** 候选分类个数 */
     fun candidateCount(ctx: Context): Int = list(ctx).count { it.status == STATUS_CANDIDATE }
 
-    /**
-     * 是否建议整理分类：候选 ≥3，或距上次整理后新增案例 ≥10。
-     * 记忆中心只用来显示小提示，不自动跑模型。
-     */
     fun shouldSuggestOrganize(ctx: Context): Boolean {
         if (candidateCount(ctx) >= 3) return true
         val last = prefs(ctx).getInt(KEY_LAST_CASE, 0)
         return caseTotal(ctx) - last >= 10
     }
 
-    /** 记下当前案例数，作为「上次整理」的基准 */
     fun clearOrganizeHint(ctx: Context) {
         prefs(ctx).edit().putInt(KEY_LAST_CASE, caseTotal(ctx)).apply()
     }
-
-    // ---------------- 内部工具 ----------------
 
     private fun countCasesByCat(ctx: Context, cat: String): Int {
         val f = File(ctx.filesDir, "cases.json")
@@ -316,7 +288,6 @@ object CategoryStore {
         return runCatching { JSONArray(f.readText()).length() }.getOrDefault(0)
     }
 
-    /** 把 memory.jsonl 里 cat=fromId 的条目改成 toId，其余字段原样保留 */
     private fun rewriteMemoryCat(ctx: Context, fromId: String, toId: String): Boolean {
         val f = File(ctx.filesDir, "memory.jsonl")
         if (!f.exists()) return true
@@ -331,12 +302,17 @@ object CategoryStore {
                 }
                 sb.append(o?.toString() ?: t).append('\n')
             }
-            f.writeText(sb.toString())
+            if (!AtomicFile.writeText(f, sb.toString())) {
+                Log.e(TAG, "改写 memory.jsonl 分类失败：" + fromId + " → " + toId)
+                return@runCatching false
+            }
             true
-        }.getOrDefault(false)
+        }.getOrElse {
+            Log.e(TAG, "改写 memory.jsonl 分类失败：" + fromId + " → " + toId, it)
+            false
+        }
     }
 
-    /** 把 cases.json 里 cat=fromId 的卡改成 toId */
     private fun rewriteCasesCat(ctx: Context, fromId: String, toId: String): Boolean {
         val f = File(ctx.filesDir, "cases.json")
         if (!f.exists()) return true
@@ -346,12 +322,17 @@ object CategoryStore {
                 val o = arr.optJSONObject(i) ?: continue
                 if (o.optString("cat") == fromId) o.put("cat", toId)
             }
-            f.writeText(arr.toString(2))
+            if (!AtomicFile.writeText(f, arr.toString(2))) {
+                Log.e(TAG, "改写 cases.json 分类失败：" + fromId + " → " + toId)
+                return@runCatching false
+            }
             true
-        }.getOrDefault(false)
+        }.getOrElse {
+            Log.e(TAG, "改写 cases.json 分类失败：" + fromId + " → " + toId, it)
+            false
+        }
     }
 
-    /** 分类名清洗：去空白和标点，最多 6 个字 */
     private fun cleanName(raw: String): String? {
         val sb = StringBuilder()
         for (ch in raw.trim()) {

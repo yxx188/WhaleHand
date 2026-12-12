@@ -1,0 +1,185 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/bg_gradient"
+    android:fillViewport="true"
+    android:fitsSystemWindows="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingStart="20dp"
+        android:paddingTop="20dp"
+        android:paddingEnd="20dp"
+        android:paddingBottom="24dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="@dimen/appbar_height"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageButton
+                android:id="@+id/btnBack"
+                style="@style/Widget.Whale.IconButton"
+                android:contentDescription="返回"
+                android:src="@drawable/ic_arrow_back"
+                android:tint="@color/text_primary"/>
+
+            <TextView
+                style="@style/TextAppearance.Whale.Title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:gravity="center"
+                android:text="本地小模型"/>
+
+            <View
+                android:layout_width="@dimen/touch_min"
+                android:layout_height="@dimen/touch_min"/>
+        </LinearLayout>
+
+        <TextView
+            style="@style/TextAppearance.Whale.Caption"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="4dp"
+            android:layout_marginTop="8dp"
+            android:text="离线推理，不消耗 API token。单步决策走本地模型，规划和复盘仍走云端。需要 Gemma 2B 的 .task 模型文件（约 1.5GB）。"/>
+
+        <com.google.android.material.card.MaterialCardView
+            style="@style/Widget.Whale.Card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="18dp">
+
+                <TextView
+                    android:id="@+id/tvModelStatus"
+                    style="@style/TextAppearance.Whale.Body"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="模型：未导入"/>
+
+                <TextView
+                    android:id="@+id/tvEngineStatus"
+                    style="@style/TextAppearance.Whale.Caption"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="引擎：未加载"/>
+
+                <TextView
+                    style="@style/TextAppearance.Whale.Caption"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:text="任务时单步决策用哪个模型："/>
+
+                <TextView
+                    android:id="@+id/tvDecideMode"
+                    style="@style/TextAppearance.Whale.Body"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="自动（本地优先 → 小模型 → 大模型）"/>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal">
+
+                    <androidx.appcompat.widget.AppCompatButton
+                        android:id="@+id/btnModeAuto"
+                        style="@style/Widget.Whale.Button.Primary"
+                        android:layout_width="0dp"
+                        android:layout_height="44dp"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="6dp"
+                        android:text="自动"/>
+
+                    <androidx.appcompat.widget.AppCompatButton
+                        android:id="@+id/btnModeLocal"
+                        style="@style/Widget.Whale.Button.Primary"
+                        android:layout_width="0dp"
+                        android:layout_height="44dp"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="6dp"
+                        android:text="仅本地"/>
+
+                    <androidx.appcompat.widget.AppCompatButton
+                        android:id="@+id/btnModeApi"
+                        style="@style/Widget.Whale.Button.Primary"
+                        android:layout_width="0dp"
+                        android:layout_height="44dp"
+                        android:layout_weight="1"
+                        android:text="仅 API"/>
+                </LinearLayout>
+
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/btnDownload"
+                    style="@style/Widget.Whale.Button.Primary"
+                    android:layout_width="match_parent"
+                    android:layout_height="52dp"
+                    android:layout_marginTop="16dp"
+                    android:text="下载模型（1.9GB，约 10-30 分钟）"/>
+
+                <TextView
+                    android:id="@+id/tvDownloadProgress"
+                    style="@style/TextAppearance.Whale.Caption"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text=""/>
+
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/btnImport"
+                    style="@style/Widget.Whale.Button.Primary"
+                    android:layout_width="match_parent"
+                    android:layout_height="52dp"
+                    android:layout_marginTop="10dp"
+                    android:text="从本地文件导入（.task）"/>
+
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/btnLoad"
+                    style="@style/Widget.Whale.Button.Primary"
+                    android:layout_width="match_parent"
+                    android:layout_height="52dp"
+                    android:layout_marginTop="10dp"
+                    android:text="加载模型"/>
+
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/btnDeleteModel"
+                    style="@style/Widget.Whale.Button.Primary"
+                    android:layout_width="match_parent"
+                    android:layout_height="52dp"
+                    android:layout_marginTop="10dp"
+                    android:text="删除模型（换模型前用）"/>
+
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/btnTest"
+                    style="@style/Widget.Whale.Button.Primary"
+                    android:layout_width="match_parent"
+                    android:layout_height="52dp"
+                    android:layout_marginTop="10dp"
+                    android:text="测试推理"/>
+
+                <TextView
+                    android:id="@+id/tvTestResult"
+                    style="@style/TextAppearance.Whale.Caption"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:text=""/>
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+    </LinearLayout>
+</androidx.core.widget.NestedScrollView>

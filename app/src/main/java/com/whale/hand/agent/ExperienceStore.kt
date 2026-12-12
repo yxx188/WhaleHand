@@ -6,18 +6,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-/**
- * 经验库（案例卡）。
- * 文件：filesDir/cases.json
- *
- * 结构：[{"goal","doneWhen","path","pitfall","exitReason","verified","successCount","updatedAt","ep","humanBad","cat"}]
- * ep / humanBad / cat 是这一版新增的可选字段，旧文件没有也能读。
- *
- * 规则：
- * - 只有 verified=true 的卡会参与 recall（注入上下文）
- * - 总数上限 50，verified 保底 70%，草稿最多 30%
- * - 同 goal（归一化后）合并，successCount 累加
- */
 object ExperienceStore {
 
     private const val MAX_CASES = 50
@@ -27,9 +15,9 @@ object ExperienceStore {
 
     private val lock = Any()
 
-    private fun file(ctx: Context) = File(ctx.filesDir, "cases.json")
+    internal val LOCK: Any get() = lock
 
-    // ---------------- 读取 ----------------
+    private fun file(ctx: Context) = File(ctx.filesDir, "cases.json")
 
     private fun loadCards(ctx: Context): List<JSONObject> {
         val f = file(ctx)
@@ -39,10 +27,12 @@ object ExperienceStore {
             (0 until arr.length()).mapNotNull { i ->
                 runCatching { arr.getJSONObject(i) }.getOrNull()
             }
-        }.getOrDefault(emptyList())
+        }.getOrElse {
+            Log.e(TAG, "读取 cases.json 失败", it)
+            emptyList()
+        }
     }
 
-    /** 一张案例卡（记忆中心列表 / 弹层用） */
     data class CaseCard(
         val goal: String,
         val doneWhen: String,
@@ -57,7 +47,6 @@ object ExperienceStore {
         val cat: String
     )
 
-    /** 全部案例卡，新的在前；旧卡没有 ep / humanBad / cat 时按空值兜底 */
     fun list(ctx: Context): List<CaseCard> = synchronized(lock) {
         loadCards(ctx).map { toCard(it) }.sortedByDescending { it.updatedAt }
     }
@@ -76,10 +65,6 @@ object ExperienceStore {
         cat = o.optString("cat")
     )
 
-    /**
-     * 逐条编辑案例卡（记忆中心案例弹层）。写前自动备份 cases.json。
-     * @return false 表示找不到原卡，或改后的 goal 与另一张卡重复
-     */
     fun update(
         ctx: Context,
         originalGoal: String,
@@ -118,7 +103,6 @@ object ExperienceStore {
         }
     }
 
-    /** 删除一张案例卡；写前自动备份 */
     fun delete(ctx: Context, goal: String): Boolean {
         val key = normalizeGoal(goal)
         synchronized(lock) {
@@ -132,7 +116,6 @@ object ExperienceStore {
         }
     }
 
-    /** 切换「已验证（参与任务召回）」 */
     fun setVerified(ctx: Context, goal: String, verified: Boolean): Boolean {
         val key = normalizeGoal(goal)
         synchronized(lock) {
@@ -148,12 +131,6 @@ object ExperienceStore {
         }
     }
 
-    /**
-     * 任务台「满意 / 不满意」回灌到这一局的案例卡。
-     * 不满意 → verified=false、humanBad=true、pitfall 追加一句提醒（已有就不重复）；
-     * 满意 → verified=true，并清掉 dissatisfied 标记。
-     * @return 受影响的卡数
-     */
     fun markVerdict(ctx: Context, ep: String, satisfied: Boolean): Int {
         val id = ep.trim()
         if (id.isBlank()) return 0
@@ -192,7 +169,6 @@ object ExperienceStore {
         }
     }
 
-    /** 某局任务生成的案例卡 */
     fun findByEpisode(ctx: Context, ep: String): List<CaseCard> {
         val id = ep.trim()
         if (id.isBlank()) return emptyList()
@@ -206,10 +182,6 @@ object ExperienceStore {
         return CategoryStore.find(ctx, c)?.id ?: c
     }
 
-    /**
-     * 检索相似案例。只返回 verified=true 的卡。
-     * 相似度用 2-gram Jaccard，中文不需要分词。
-     */
     fun recall(ctx: Context, goal: String, limit: Int = 3): List<String> {
         val cards = loadCards(ctx).filter { it.optBoolean("verified") }
         if (cards.isEmpty()) return emptyList()
@@ -230,12 +202,6 @@ object ExperienceStore {
             }
     }
 
-    // ---------------- 学习 ----------------
-
-    /**
-     * 从 Episode 生成案例卡。只吃 epId，不碰 EpisodeRecorder 的单例字段。
-     * 失败任务也生成，但 verified=false，path 标「未走通」。
-     */
     fun learn(ctx: Context, episodeId: String) {
         val events = EpisodeRecorder.loadEpisode(ctx, episodeId)
         if (events.isEmpty()) return
@@ -294,7 +260,6 @@ object ExperienceStore {
         }
     }
 
-    /** 分层压缩：骨架 + 每 3 步 1 条 + 全部 noChange + 最后 3 步，去重后上限 25 行 */
     private fun compress(steps: List<JSONObject>): String {
         if (steps.isEmpty()) return "（没有步骤记录）"
 
@@ -316,10 +281,6 @@ object ExperienceStore {
         return sb.toString().trim()
     }
 
-    /**
-     * 案例分类：优先用模型选的现有分类；都不合适才让它提议新分类（先记候选）。
-     * 同一个候选第二次被案例命中就转正；实在不行按规则分类兜底。
-     */
     private fun resolveCardCategory(
         ctx: Context,
         goal: String,
@@ -420,7 +381,6 @@ $digest
         return null
     }
 
-    /** 去掉坐标、id、#编号，防止把一次性信息写进案例 */
     private fun sanitizePath(path: String): String {
         var t = path.trim()
         t = t.replace(Regex("""\(\s*\d{1,4}\s*,\s*\d{1,4}\s*\)"""), "")
@@ -429,8 +389,6 @@ $digest
         t = t.replace(Regex("""\s{2,}"""), " ")
         return t.take(120)
     }
-
-    // ---------------- 合并 / 淘汰 ----------------
 
     private fun mergeAndSave(ctx: Context, card: JSONObject, verified: Boolean) {
         synchronized(lock) {
@@ -458,7 +416,6 @@ $digest
                     if (oldPath.startsWith("未走通")) old.put("path", card.optString("path"))
                 }
 
-                // 来源过程记录跟着最新一局走，方便「满意 / 不满意」回灌
                 val ep = card.optString("ep")
                 if (ep.isNotBlank()) old.put("ep", ep)
                 if (old.optString("cat").isBlank()) old.put("cat", card.optString("cat"))
@@ -477,10 +434,6 @@ $digest
         }
     }
 
-    /**
-     * 淘汰策略：verified 保底 70%，草稿最多 30%。
-     * 这样在 done 判定还没修好时，草稿也不会把库塞满。
-     */
     private fun trim(list: List<JSONObject>): List<JSONObject> {
         if (list.size <= MAX_CASES) return list
 
@@ -495,8 +448,6 @@ $digest
 
         return (keepVerified + keepDrafts).sortedByDescending { it.optLong("updatedAt") }
     }
-
-    // ---------------- 2-gram ----------------
 
     private fun normalizeGoal(s: String): String =
         s.replace(Regex("""\s+"""), "").lowercase()
@@ -518,12 +469,13 @@ $digest
         return if (union <= 0) 0.0 else inter.toDouble() / union
     }
 
-    // ---------------- 存储 ----------------
-
     fun saveCases(ctx: Context, cases: List<JSONObject>) {
         runCatching {
-            file(ctx).writeText(JSONArray(cases).toString(2))
-        }
+            val body = JSONArray(cases).toString(2)
+            if (!AtomicFile.writeText(file(ctx), body)) {
+                Log.e(TAG, "cases.json 写入失败，本次 " + cases.size + " 张没落盘")
+            }
+        }.onFailure { Log.e(TAG, "cases.json 序列化失败", it) }
     }
 
     fun clear(ctx: Context) {

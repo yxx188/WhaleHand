@@ -5,7 +5,6 @@ import android.widget.Switch
 import androidx.appcompat.app.AppCompatActivity
 import com.whale.hand.agent.FeatureFlags
 
-/** 实验开关架子：默认全关，这里可以单独打开做实验。 */
 class FeatureFlagsActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {

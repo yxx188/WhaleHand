@@ -18,11 +18,12 @@ import java.util.Date
 import java.util.Locale
 import kotlin.concurrent.thread
 
-/**
- * 整包备份 / 迁移：导出 .whbak（可选 AES-256 密码）、脱敏明文包、导入还原。
- * 逻辑在 [BackupBundle]，这里只管 UI 和 SAF。
- */
 class BackupActivity : AppCompatActivity() {
+
+    private companion object {
+        private const val STATE_PASSWORD = "pending_password"
+        private const val STATE_SANITIZE = "pending_sanitize"
+    }
 
     private lateinit var binding: ActivityBackupBinding
     private var pendingPassword: String = ""
@@ -43,6 +44,8 @@ class BackupActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingPassword = savedInstanceState?.getString(STATE_PASSWORD).orEmpty()
+        pendingSanitize = savedInstanceState?.getBoolean(STATE_SANITIZE, false) ?: false
         binding = ActivityBackupBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
@@ -51,6 +54,12 @@ class BackupActivity : AppCompatActivity() {
         binding.btnExportMasked.setOnClickListener { v -> haptic(v); startMaskedExport() }
         binding.btnImport.setOnClickListener { v -> haptic(v); startImport() }
         refreshSummary()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_PASSWORD, pendingPassword)
+        outState.putBoolean(STATE_SANITIZE, pendingSanitize)
     }
 
     override fun onResume() {
@@ -64,8 +73,6 @@ class BackupActivity : AppCompatActivity() {
             runOnUiThread { binding.tvStatus.text = "当前数据：" + s.text() }
         }
     }
-
-    // ---------------- 导出 ----------------
 
     private fun askExportPassword() {
         if (busy) return
@@ -104,9 +111,9 @@ class BackupActivity : AppCompatActivity() {
             runOnUiThread {
                 setBusy(false)
                 if (r.ok) {
-                    if (!sanitize && password.isEmpty()) {
+                    if (r.hasPlaintextKey) {
                         MaterialAlertDialogBuilder(this)
-                            .setTitle("导出完成（未加密）")
+                            .setTitle("导出完成（未加密且含 Key）")
                             .setMessage(r.message + "。这份明文 zip 里含 API Key，别丢云盘、别外传。")
                             .setPositiveButton("知道了", null)
                             .show()
@@ -119,8 +126,6 @@ class BackupActivity : AppCompatActivity() {
             }
         }
     }
-
-    // ---------------- 导入 ----------------
 
     private fun startImport() {
         if (busy) return
@@ -172,8 +177,6 @@ class BackupActivity : AppCompatActivity() {
         }
         android.os.Process.killProcess(android.os.Process.myPid())
     }
-
-    // ---------------- 小工具 ----------------
 
     private fun padWrap(input: EditText): LinearLayout {
         val d = resources.displayMetrics.density

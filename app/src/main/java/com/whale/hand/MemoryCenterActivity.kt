@@ -57,11 +57,6 @@ import java.util.Date
 import java.util.Locale
 import kotlin.concurrent.thread
 
-/**
- * 记忆中心：长期记忆 / 案例卡 / 技能库 / 过程记录 四个页签。
- * 长期记忆按分类分组；分类由内置种子 + AI 随案例生长。
- * 所有读盘在子线程，改完整页刷新；写操作内部自动备份。
- */
 class MemoryCenterActivity : AppCompatActivity() {
 
     companion object {
@@ -91,8 +86,6 @@ class MemoryCenterActivity : AppCompatActivity() {
     private var cases: List<ExperienceStore.CaseCard> = emptyList()
     private var skills: List<Skill> = emptyList()
     private var episodes: List<EpisodeRecorder.EpisodeSummary> = emptyList()
-
-    // ---------------- 导出 / 导入 ----------------
 
     private val exportJsonLauncher =
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
@@ -137,8 +130,6 @@ class MemoryCenterActivity : AppCompatActivity() {
             }.getOrNull()
             if (text.isNullOrBlank()) toast("读取文件失败") else askImportMode(text)
         }
-
-    // ---------------- 生命周期 ----------------
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -214,8 +205,6 @@ class MemoryCenterActivity : AppCompatActivity() {
         renderFilters()
         renderList()
     }
-
-    // ---------------- 顶部：统计 / 页签 / 筛选 ----------------
 
     private fun renderStats() {
         binding.tvStatMemory.text = memory.size.toString()
@@ -337,8 +326,6 @@ class MemoryCenterActivity : AppCompatActivity() {
             .setNegativeButton("取消", null)
             .show()
     }
-
-    // ---------------- 列表渲染 ----------------
 
     private fun clearListKeepingEmpty() {
         for (i in binding.llList.childCount - 1 downTo 0) {
@@ -615,8 +602,6 @@ class MemoryCenterActivity : AppCompatActivity() {
         binding.tvEmpty.visibility = View.VISIBLE
     }
 
-    // ---------------- 长期记忆详情 / 新建 ----------------
-
     private fun showMemorySheet(entry: MemoryStore.Entry?) {
         val sheet = SheetMemoryItemBinding.inflate(layoutInflater)
         val dialog = BottomSheetDialog(this)
@@ -822,8 +807,6 @@ class MemoryCenterActivity : AppCompatActivity() {
             .show()
     }
 
-    // ---------------- 案例卡 ----------------
-
     private fun showCaseSheet(card: ExperienceStore.CaseCard) {
         val sheet = SheetCaseItemBinding.inflate(layoutInflater)
         val dialog = BottomSheetDialog(this)
@@ -887,8 +870,6 @@ class MemoryCenterActivity : AppCompatActivity() {
         }
         dialog.show()
     }
-
-    // ---------------- 技能库 ----------------
 
     private fun showSkillSheet(skill: Skill) {
         val box = LinearLayout(this)
@@ -988,8 +969,6 @@ class MemoryCenterActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    // ---------------- 过程记录 ----------------
-
     private fun showEpisodeSheet(ep: EpisodeRecorder.EpisodeSummary) {
         val sheet = SheetEpisodeDetailBinding.inflate(layoutInflater)
         val dialog = BottomSheetDialog(this)
@@ -1067,8 +1046,6 @@ class MemoryCenterActivity : AppCompatActivity() {
             parent.addView(tv)
         }
     }
-
-    // ---------------- 更多菜单 ----------------
 
     private fun showMoreSheet() {
         val sheet = SheetMoreBinding.inflate(layoutInflater)
@@ -1212,8 +1189,6 @@ class MemoryCenterActivity : AppCompatActivity() {
             .show()
     }
 
-    // ---------------- 注入设置 ----------------
-
     private fun showInjectSheet() {
         val sheet = SheetInjectBinding.inflate(layoutInflater)
         val dialog = BottomSheetDialog(this)
@@ -1272,8 +1247,6 @@ class MemoryCenterActivity : AppCompatActivity() {
         }
         dialog.show()
     }
-
-    // ---------------- 过程记录清理 ----------------
 
     private fun showCleanupSheet() {
         val sheet = SheetCleanupBinding.inflate(layoutInflater)
@@ -1344,8 +1317,6 @@ class MemoryCenterActivity : AppCompatActivity() {
         }
         dialog.show()
     }
-
-    // ---------------- 备份与恢复 ----------------
 
     private fun showBackupSheet() {
         val sheet = SheetBackupBinding.inflate(layoutInflater)
@@ -1424,9 +1395,6 @@ class MemoryCenterActivity : AppCompatActivity() {
         }
         dialog.show()
     }
-
-    // ==== PART3 ====
-    // ---------------- 分类管理 ----------------
 
     private fun showCategoriesSheet() {
         val sheet = SheetCategoriesBinding.inflate(layoutInflater)
@@ -1715,8 +1683,6 @@ class MemoryCenterActivity : AppCompatActivity() {
         }.getOrNull()
     }
 
-    // ---------------- 导入 ----------------
-
     private fun askImportMode(text: String) {
         val modes = arrayOf("覆盖（用文件替换现有记忆）", "合并（只加入新条目）", "追加（全部加到末尾）")
         MaterialAlertDialogBuilder(this)
@@ -1738,8 +1704,6 @@ class MemoryCenterActivity : AppCompatActivity() {
             .setNegativeButton("取消", null)
             .show()
     }
-
-    // ---------------- 小工具 ----------------
 
     private fun addChip(parent: LinearLayout, label: String, selected: Boolean, onClick: () -> Unit) {
         val tv = TextView(this)
@@ -1905,4 +1869,3 @@ class MemoryCenterActivity : AppCompatActivity() {
         toast("已复制")
     }
 }
-

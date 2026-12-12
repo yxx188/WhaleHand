@@ -59,8 +59,8 @@ android {
         applicationId = "com.whale.hand"
         minSdk = 34 
         targetSdk = 36  
-        versionCode = 11
-        versionName = "2.2.0"
+        versionCode = 99
+        versionName = "2.16.6"
         
         vectorDrawables { 
             useSupportLibrary = true
@@ -68,11 +68,14 @@ android {
     }
     
     flavorDimensions += "channel"
+    // 2.17.0 分区：使用版与开发版独立版本号
+    // 使用版 = 稳定功能（当前到 2.8.0 为止），开发版 = 最新迭代
     productFlavors {
         create("dev") {
             dimension = "channel"
             applicationIdSuffix = ".dev"
-            versionNameSuffix = "-dev"
+            versionCode = 99
+            versionName = "2.16.6"
             if (hasDevSigning) {
                 signingConfig = signingConfigs.getByName("dev")
             }
@@ -80,6 +83,8 @@ android {
         }
         create("prod") {
             dimension = "channel"
+            versionCode = 40
+            versionName = "2.8.0"
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
             }
@@ -181,4 +186,10 @@ dependencies {
     implementation(libs.android.material)
     implementation(libs.androidx.startup.runtime)
     implementation(libs.androidx.interpolator)
+    // 2.8.0：中文 OCR（完成判定兜底 / 危险词取证 / 读屏失败降级）
+    implementation(libs.mlkit.text.recognition.chinese)
+    // 2.13.0：本地小模型推理（MediaPipe LLM Inference）
+    implementation(libs.mediapipe.tasks.genai)
+
+    testImplementation("junit:junit:4.13.2")
 }

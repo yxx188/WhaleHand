@@ -15,7 +15,7 @@ class QuickTileService : TileService() {
         super.onClick()
         val on = !AgentConfig.floatingInput
         AgentConfig.floatingInput = on
-        OverlayManager.setBarEnabled(on)
+        OverlayManager.syncFromConfig()
         updateTile()
     }
 

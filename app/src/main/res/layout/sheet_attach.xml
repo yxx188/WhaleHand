@@ -81,6 +81,34 @@
                 android:layout_marginTop="8dp"
                 android:text="文件"/>
         </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/btnPickVideo"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_chip"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:paddingTop="16dp"
+            android:paddingBottom="16dp">
+
+            <ImageView
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:src="@drawable/ic_play"
+                android:tint="@color/accent"/>
+
+            <TextView
+                style="@style/TextAppearance.Whale.Label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="视频"/>
+        </LinearLayout>
     </LinearLayout>
 
     <TextView
@@ -88,5 +116,5 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="14dp"
-        android:text="图片会先让视觉模型描述内容再发给聊天模型；文件暂支持 txt / md 文本"/>
+        android:text="图片会先让视觉模型描述内容；视频会抽帧后并行分析；文件暂支持 txt / md"/>
 </LinearLayout>

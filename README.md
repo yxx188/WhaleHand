@@ -6,7 +6,7 @@
   <img alt="license" src="https://img.shields.io/badge/license-GPLv3-blue.svg">
   <img alt="android" src="https://img.shields.io/badge/Android-14%2B-3DDC84?logo=android&logoColor=white">
   <img alt="kotlin" src="https://img.shields.io/badge/Kotlin-2.3-7F52FF?logo=kotlin&logoColor=white">
-  <img alt="version" src="https://img.shields.io/badge/version-2.2.0-%2300d4ff">
+  <img alt="version" src="https://img.shields.io/badge/version-2.16.6-%2300d4ff">
 </p>
 
 WhaleHand 是一个开源的 Android AI Agent 客户端。你不需要记按钮在哪、也不需要写自动化脚本——在聊天框里说一句「打开设置看看蓝牙连没连」，它会自己拆步骤，**真的去点你的手机屏幕**；做完回来告诉你结果。
@@ -19,7 +19,13 @@ WhaleHand 是一个开源的 Android AI Agent 客户端。你不需要记按钮�
 - 🖐 **真的会点屏幕** —— 节点树 dump（最多 900 个节点 / 40 层）+ 坐标兜底；支持 tap / swipe / scroll / input / back / home / wait，H5 和游戏读不到节点时走视觉描述。
 - 🧠 **三层记忆 + 记忆中心** —— 任务内工作记忆 → 长期记忆（按应用隔离、经验分级）→ 经验卡片 / 技能；设置里的「记忆中心」可逐条查看 / 编辑 / 分类 / 校正等级，案例、技能、过程记录同页管理。设计见 [docs/MEMORY.md](docs/MEMORY.md)。
 - 🗂 **整包备份 / 迁移** —— 把记忆、案例、技能、日志、会话和配置打成一个 `.whbak`（可加密），换机或开发版 / 使用版之间直接搬。
-- 🧪 **开发版 / 使用版双渠道** —— 一套源码出两个包：`prod` 给日常用，`dev` 带开发者操作台（数据总览 / Prompt 注入预览 / 实验开关），两个包可共存。
+- 📹 **视频理解** —— 聊天里直接发视频 / 录屏：本地两阶段处理（顺序解码 + 去重 → 精确帧交模型描述），按段落打时间戳写分段摘要，能答「第 26 分 52 秒在讲什么」；内嵌字幕轨会一起读。
+- ⏸ **人工介入** —— 任务中途可暂停 / 接管 / 继续，悬浮条一键恢复；暂停期间不调模型、不烧 token，长任务不用干等。
+- 🔍 **OCR 兜底** —— 控件树连续读空时切 ML Kit 中文离线识别补文字（约 2MB 模型内置），拿到就继续跑，拿不到才中止。
+- 🧪 **开发版 / 使用版双渠道** —— 一套源码出两个包，各自独立版本号（使用版 2.8.0 / 开发版 2.16.6）：`prod` 给日常用，`dev` 带开发者操作台，两个包可共存。
+- 🛠 **开发工具操作台（仅 dev）** —— 数据总览、实时状态、日志查看 / 抓取、Prompt 注入预览、动作测试台、页面快照与自动抓取。
+- 📦 **包体系统（dev，实验）** —— 录制页面 → 编辑器框选 / 改草稿 → 模拟器快照试跑 → 运行时截图匹配，命中包体可跳过 LLM 导航。
+- 🧪 **实验开关** —— 页面树裁剪、页面结构摘要、循环检测、本地 / API 小模型单步决策都按开关灰度，默认关；dev 操作台里可视化逐条开。
 - 🌊 **流式思考** —— SSE 实时显示推理过程，结束后折叠成「已深度思考 · N 字」，可展开、可复制；思考强度 5 档可调。
 - 🎛 **模型档案** —— 任意 OpenAI 兼容接口；默认 DeepSeek，可建多个档案（文本 / 视觉）随时切换。
 - 👁 **视觉外挂（可选）** —— 控件树不可靠时，用多模态模型描述截图，默认智谱 `glm-4v-flash`。
@@ -37,7 +43,7 @@ WhaleHand 是一个开源的 Android AI Agent 客户端。你不需要记按钮�
 |:---:|:---:|
 | <img src="docs/screenshots/settings.png" width="300" alt="设置"> | <img src="docs/screenshots/drawer.png" width="300" alt="抽屉"> |
 
-> 截图取自作者自用机（Android 17 / OriginOS），2.0「深海极光」时期；2.2 视觉一致，新增的记忆中心 / 开发版操作台暂未入镜。
+> 截图取自作者自用机（Android 17 / OriginOS），2.0「深海极光」时期；2.2 之后未再更新截图，新增的记忆中心 / 视频分析 / 开发版操作台暂未入镜。
 
 ## 🔧 它是怎么工作的
 
@@ -100,6 +106,8 @@ gradle assembleProdDebug
 - `dev.properties.example` → `dev.properties`（开发版签名，另生成一把开发钥匙）
 
 没有签名材料也能构建，只是产物未签名；`debug` 会自动退回 Android 默认 debug 签名。
+
+版本号分区：`defaultConfig` 与 `dev` flavor 是开发版 **2.16.6 / code 99**，`prod` flavor 覆盖为使用版 **2.8.0 / code 40**——使用版只收验证过的稳定功能，开发版永远超前一个版本。
 
 ### 3. 安装与首次配置
 
@@ -166,6 +174,8 @@ adb install -r app/build/outputs/apk/dev/debug/app-dev-debug.apk
 - 无限制模式需要 root，且依赖明口令，**不建议日常开**。
 - 本仓库不含签名材料，自己构建的包与官方包签名不同，互相不能覆盖安装（需先备份数据并卸载）。
 - 开发版与使用版不要同时开无障碍服务（会互相抢点击）；日常只开使用版。
+- **本地小模型目前不可用**：MediaPipe LLM Inference 在自用机上 native 崩溃 / 兼容性不过关，`local_llm` 开关留着但跑不通；想省 token 试 `small_model_api`（便宜 API 小模型）。
+- 实验功能（页面树裁剪 / 页面摘要 / 包体运行时 / 循环检测 / 桌面快捷方式）默认全关，要开得进开发版操作台的开关页。
 
 ## 🗂 目录结构
 

@@ -2,13 +2,6 @@ package com.whale.hand.agent
 
 import java.io.File
 
-/**
- * 彩蛋的 root 门禁。
- *
- * 只看「有没有 su 可用」，不看具体是谁提的权：
- * Magisk、KernelSU、官方 root 都认。
- * 没有 root 就没有开关，口令等于无效。
- */
 object RootCheck {
 
     private val suPaths = arrayOf(
@@ -36,6 +29,5 @@ object RootCheck {
         }.getOrDefault(false)
     }
 
-    /** 给面板显示一句人话 */
     fun summary(): String = if (isRooted()) "已检测到 root" else "没有检测到 root"
 }

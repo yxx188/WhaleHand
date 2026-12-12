@@ -8,20 +8,12 @@ import android.os.Bundle
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
-/** Termux 回传结果的接收器（AndroidManifest 里注册，exported=false） */
 class ToolResultReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         ToolBridge.onResult(intent.extras)
     }
 }
 
-/**
- * V1.6 工具通道：把一条 shell 命令交给 Termux 执行，拿回 stdout/stderr/exit code。
- *
- * 前置（两件都得手动做，缺一件这里就会明确报出来）：
- * 1. Termux 里 ~/.termux/termux.properties 加 allow-external-apps=true
- * 2. 系统设置里给 WhaleHand 授予「RUN_COMMAND」权限（Termux 定义的运行时权限）
- */
 object ToolBridge {
 
     private const val TERMUX_PKG = "com.termux"
@@ -39,10 +31,8 @@ object ToolBridge {
     private const val MAX_OUTPUT = 1200
     private const val MAX_TIMEOUT = 60
 
-    /** Termux 定义的危险权限，必须在运行时申请 */
     const val PERM_RUN_COMMAND = "com.termux.permission.RUN_COMMAND"
 
-    /** 安全阀二：命令里出现的绝对路径必须落在这些根下面 */
     private val allowedRoots = listOf(
         "/sdcard",
         "/storage/emulated/0",
@@ -53,10 +43,19 @@ object ToolBridge {
         "/data/local/tmp"
     )
 
-    /** 安全阀一：明确不该让模型碰的命令 */
     private val blocked = listOf(
         "reboot", "shutdown", "mkfs", "dd if=", "rm -rf /",
         "su -c", "su root", "pm uninstall", "pm clear", ":(){", "chmod 777 /"
+    )
+
+    private val dangerousChars = listOf('*', '?', '$', '~', '`', '\\')
+
+    private val rmPattern = Regex("""(^|[\s;&|(])rm\s""")
+
+    private val fileNameSuffixes = listOf(
+        ".sh", ".txt", ".json", ".xml", ".apk", ".log", ".csv", ".zip",
+        ".py", ".js", ".jpg", ".jpeg", ".png", ".mp4", ".mp3", ".so", ".deb",
+        ".conf", ".ini", ".yaml", ".yml", ".html", ".htm", ".properties"
     )
 
     @Volatile
@@ -68,7 +67,16 @@ object ToolBridge {
     fun isBlocked(cmd: String): String? {
         val c = cmd.lowercase()
         blocked.firstOrNull { c.contains(it) }?.let { return "命令被安全阀拦下（含「" + it + "」）" }
+        for (ch in dangerousChars) {
+            if (cmd.indexOf(ch) >= 0) {
+                return "命令被安全阀拦下（含「" + ch + "」：通配符 / 变量 / 家目录 / 转义一律拒绝）"
+            }
+        }
+        if (cmd.contains("..")) return "命令被安全阀拦下（含「..」：禁止路径穿越）"
+        val flat = c.replace("\"", "").replace("'", "")
+        if (rmPattern.containsMatchIn(flat)) return "命令被安全阀拦下（rm 删除命令一律拒绝）"
         if (cmd.length > 500) return "命令太长（超过 500 字），拆成几条"
+        relativePath(cmd)?.let { return "命令里有相对路径（" + it + "），只允许白名单内的 / 绝对路径" }
         offendingPath(cmd)?.let { return "命令里出现了白名单以外的路径（" + it + "），拒绝执行" }
         return null
     }
@@ -86,6 +94,30 @@ object ToolBridge {
     private fun underAllowed(p: String): Boolean =
         allowedRoots.any { p == it || p.startsWith(it + "/") }
 
+    private fun relativePath(cmd: String): String? {
+        for (raw in cmd.split(Regex("""\s+"""))) {
+            var t = raw.trim().trim('\'', '"', ';', '|', '&', '(', ')', ',')
+            if (t.isEmpty()) continue
+            if (t.startsWith("-")) {
+                val eq = t.indexOf('=')
+                if (eq < 0) continue
+                t = t.substring(eq + 1).trim('\'', '"')
+                if (t.isEmpty() || t.startsWith("/")) continue
+                if (t.contains('/') || looksLikeFileName(t)) return t
+                continue
+            }
+            if (t.startsWith("/")) continue
+            if (t.contains('/')) return t
+            if (looksLikeFileName(t)) return t
+        }
+        return null
+    }
+
+    private fun looksLikeFileName(t: String): Boolean {
+        val lower = t.lowercase()
+        return fileNameSuffixes.any { lower.endsWith(it) }
+    }
+
     fun hasPermission(ctx: Context): Boolean = runCatching {
         ctx.checkSelfPermission(PERM_RUN_COMMAND) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -94,10 +126,6 @@ object ToolBridge {
     fun isTermuxInstalled(ctx: Context): Boolean =
         runCatching { ctx.packageManager.getPackageInfo(TERMUX_PKG, 0) }.isSuccess
 
-    /**
-     * 执行一条命令，阻塞到有结果或超时。
-     * 返回给模型看的文本（已截断），不会抛异常。
-     */
     fun run(ctx: Context, command: String, timeoutSec: Int = 20): String {
         val cmd = command.trim()
         if (cmd.isEmpty()) return "（空命令）"
@@ -146,7 +174,6 @@ object ToolBridge {
         }
     }
 
-    /** 由 ToolResultReceiver 回调，凑齐 stdout/stderr/exit code */
     fun onResult(bundle: Bundle?) {
         val l = latch ?: return
         val out = bundle?.getString(RES_STDOUT).orEmpty().trim()

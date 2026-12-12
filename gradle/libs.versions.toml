@@ -6,6 +6,10 @@ constraintlayout = "2.1.4"
 material = "1.9.0"
 startupRuntime = "1.1.1"
 interpolator = "1.0.0"
+# 2.8.0 看得见：ML Kit 中文文字识别（离线、AAR 内嵌模型约 2MB）
+mlkitTextChinese = "16.0.0"
+# 2.13.0：本地小模型推理（MediaPipe LLM Inference，0.10.26 有 bug 用 0.10.22）
+mediapipeTasksGenai = "0.10.22"
 
 [libraries]
 androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "appcompat" }
@@ -13,6 +17,8 @@ androidx-constraintlayout = { group = "androidx.constraintlayout", name = "const
 android-material = { group = "com.google.android.material", name = "material", version.ref = "material" }
 androidx-startup-runtime = { group = "androidx.startup", name = "startup-runtime", version.ref = "startupRuntime" }
 androidx-interpolator = { group = "androidx.interpolator", name = "interpolator", version.ref = "interpolator" }
+mlkit-text-recognition-chinese = { group = "com.google.mlkit", name = "text-recognition-chinese", version.ref = "mlkitTextChinese" }
+mediapipe-tasks-genai = { group = "com.google.mediapipe", name = "tasks-genai", version.ref = "mediapipeTasksGenai" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

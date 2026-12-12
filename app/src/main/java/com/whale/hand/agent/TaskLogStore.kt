@@ -1,22 +1,13 @@
 package com.whale.hand.agent
 
 import android.content.Context
+import android.util.Log
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/**
- * 按任务分组的日志，最多保留 10 份。
- *
- * 文件：filesDir/tasklogs/<id>.jsonl
- * 第一行是头部 JSON：id / goal / startAt / endAt / steps / exitReason / verdict
- * 之后每行是一句日志正文，原样给人看。
- *
- * verdict：0 未判定，1 满意，2 不满意。人点过之后以它为准。
- * ep：这一局对应的过程记录 id（任务结束时由 AgentLoop 写入），用于判决回灌案例卡。
- */
 object TaskLogStore {
 
     const val VERDICT_NONE = 0
@@ -24,8 +15,11 @@ object TaskLogStore {
     const val VERDICT_BAD = 2
 
     private const val MAX_FILES = 10
+    private const val TAG = "TaskLogStore"
 
     private val lock = Any()
+
+    @Volatile
     private var currentId = ""
 
     data class TaskLog(
@@ -44,42 +38,67 @@ object TaskLogStore {
 
     private fun file(ctx: Context, id: String) = File(dir(ctx), "$id.jsonl")
 
+    private fun exportDir(ctx: Context): File? {
+        val base = ctx.getExternalFilesDir("logs") ?: return null
+        val d = File(base, "tasklogs")
+        runCatching { d.mkdirs() }
+        return d
+    }
+
+    private fun mirror(ctx: Context, id: String) {
+        if (id.isBlank()) return
+        runCatching {
+            val src = file(ctx, id)
+            if (!src.exists()) return@runCatching
+            val dstDir = exportDir(ctx) ?: return@runCatching
+            AtomicFile.writeText(File(dstDir, "$id.jsonl"), src.readText())
+        }.onFailure { Log.e(TAG, "镜像任务日志到外部目录失败：" + id, it) }
+    }
+
     fun current(): String = currentId
 
     fun begin(ctx: Context, goal: String): String {
         val id = "t_" + System.currentTimeMillis()
-        currentId = id
-        runCatching { dir(ctx).mkdirs() }
-        val head = JSONObject()
-        head.put("id", id)
-        head.put("goal", goal.take(120))
-        head.put("startAt", System.currentTimeMillis())
-        head.put("endAt", 0L)
-        head.put("steps", 0)
-        head.put("exitReason", "")
-        head.put("verdict", VERDICT_NONE)
-        head.put("ep", "")
-        runCatching { file(ctx, id).writeText(head.toString() + "\n") }
-        prune(ctx)
+        synchronized(lock) {
+            currentId = id
+            runCatching { dir(ctx).mkdirs() }
+            val head = JSONObject()
+            head.put("id", id)
+            head.put("goal", goal.take(120))
+            head.put("startAt", System.currentTimeMillis())
+            head.put("endAt", 0L)
+            head.put("steps", 0)
+            head.put("exitReason", "")
+            head.put("verdict", VERDICT_NONE)
+            head.put("ep", "")
+            if (!AtomicFile.writeText(file(ctx, id), head.toString() + "\n")) {
+                Log.e(TAG, "创建任务日志失败：" + id)
+            }
+            mirror(ctx, id)
+            prune(ctx)
+        }
         return id
     }
 
     fun line(ctx: Context, text: String) {
+        if (text.isBlank()) return
         val id = currentId
-        if (id.isBlank() || text.isBlank()) return
+        if (id.isBlank()) return
         val body = text.replace('\n', ' ').take(400)
         synchronized(lock) {
+            if (currentId != id) return
             runCatching {
                 val f = file(ctx, id)
                 if (f.exists()) f.appendText(body + "\n")
-            }
+            }.onFailure { Log.e(TAG, "追加任务日志失败：" + id, it) }
+            mirror(ctx, id)
         }
     }
 
     fun end(ctx: Context, exitReason: String, steps: Int) {
-        val id = currentId
-        if (id.isBlank()) return
         synchronized(lock) {
+            val id = currentId
+            if (id.isBlank()) return
             runCatching {
                 val f = file(ctx, id)
                 if (f.exists()) {
@@ -91,13 +110,16 @@ object TaskLogStore {
                             head.put("steps", steps)
                             head.put("exitReason", exitReason)
                             lines[0] = head.toString()
-                            f.writeText(lines.joinToString("\n") + "\n")
+                            if (!AtomicFile.writeText(f, lines.joinToString("\n") + "\n")) {
+                                Log.e(TAG, "写任务日志结尾失败：" + id)
+                            }
                         }
                     }
                 }
-            }
+            }.onFailure { Log.e(TAG, "写任务日志结尾失败：" + id, it) }
+            mirror(ctx, id)
+            if (currentId == id) currentId = ""
         }
-        currentId = ""
     }
 
     fun list(ctx: Context): List<TaskLog> {
@@ -133,9 +155,6 @@ object TaskLogStore {
         }.getOrDefault("")
     }
 
-    /**
-     * 写判决。ep 非空且是「满意 / 不满意」时，顺手回灌这一局的案例卡。
-     */
     fun setVerdict(ctx: Context, id: String, verdict: Int) {
         var ep = ""
         synchronized(lock) {
@@ -149,21 +168,20 @@ object TaskLogStore {
                             head.put("verdict", verdict)
                             ep = head.optString("ep")
                             lines[0] = head.toString()
-                            f.writeText(lines.joinToString("\n") + "\n")
+                            if (!AtomicFile.writeText(f, lines.joinToString("\n") + "\n")) {
+                                Log.e(TAG, "写任务判决失败：" + id)
+                            }
                         }
                     }
                 }
-            }
+            }.onFailure { Log.e(TAG, "写任务判决失败：" + id, it) }
         }
+        mirror(ctx, id)
         if ((verdict == VERDICT_OK || verdict == VERDICT_BAD) && ep.isNotBlank()) {
             runCatching { ExperienceStore.markVerdict(ctx, ep, verdict == VERDICT_OK) }
         }
     }
 
-    /**
-     * 把过程记录 id 写进当前任务日志的头行。
-     * AgentLoop 在 EpisodeRecorder.finish 之后、TaskRunner 结束日志之前调用。
-     */
     fun attachEpisode(ctx: Context, epId: String) {
         if (epId.isBlank()) return
         val id = currentId
@@ -178,15 +196,17 @@ object TaskLogStore {
                         if (head != null) {
                             head.put("ep", epId)
                             lines[0] = head.toString()
-                            f.writeText(lines.joinToString("\n") + "\n")
+                            if (!AtomicFile.writeText(f, lines.joinToString("\n") + "\n")) {
+                                Log.e(TAG, "把过程记录写进任务日志失败：" + id)
+                            }
                         }
                     }
                 }
-            }
+            }.onFailure { Log.e(TAG, "把过程记录写进任务日志失败：" + id, it) }
         }
+        mirror(ctx, id)
     }
 
-    /** 按过程记录 id 找任务日志（任务台历史 / 记忆中心联动用） */
     fun findByEpisode(ctx: Context, ep: String): TaskLog? {
         val id = ep.trim()
         if (id.isBlank()) return null
@@ -196,6 +216,7 @@ object TaskLogStore {
     fun delete(ctx: Context, id: String) {
         synchronized(lock) {
             runCatching { file(ctx, id).delete() }
+            runCatching { exportDir(ctx)?.let { File(it, "$id.jsonl").delete() } }
         }
     }
 
@@ -208,7 +229,6 @@ object TaskLogStore {
             .forEach { old -> runCatching { old.delete() } }
     }
 
-    /** 历史列表里显示的一行字 */
     fun label(log: TaskLog): String {
         val fmt = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
         val mark = when (log.verdict) {

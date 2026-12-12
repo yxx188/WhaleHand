@@ -24,53 +24,79 @@
 
         <activity
             android:name=".ChatActivity"
+            android:screenOrientation="portrait"
             android:exported="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <!-- 2.5.3：支持从其他 App「分享到 WhaleHand」（文本 / 视频） -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="text/plain"/>
+                <data android:mimeType="video/*"/>
+            </intent-filter>
         </activity>
 
         <activity
             android:name=".MainActivity"
+            android:screenOrientation="portrait"
             android:exported="false"
             android:windowSoftInputMode="adjustResize"/>
 
         <activity
             android:name=".SettingsActivity"
+            android:screenOrientation="portrait"
             android:exported="false"
             android:windowSoftInputMode="adjustResize"/>
 
         <activity
             android:name=".ModelListActivity"
+            android:screenOrientation="portrait"
             android:exported="false"/>
         <activity
             android:name=".ModelDetailActivity"
+            android:screenOrientation="portrait"
             android:exported="false"
             android:windowSoftInputMode="adjustResize"/>
         <activity
+            android:name=".LocalModelSettingsActivity"
+            android:screenOrientation="portrait"
+            android:exported="false"/>
+        <activity
+            android:name=".SmallModelSettingsActivity"
+            android:screenOrientation="portrait"
+            android:exported="false"/>
+        <activity
             android:name=".VisionSettingsActivity"
+            android:screenOrientation="portrait"
             android:exported="false"
             android:windowSoftInputMode="adjustResize"/>
         <activity
             android:name=".BehaviorSettingsActivity"
+            android:screenOrientation="portrait"
             android:exported="false"/>
         <activity
             android:name=".AppearanceSettingsActivity"
+            android:screenOrientation="portrait"
             android:exported="false"/>
         <activity
             android:name=".DataSettingsActivity"
+            android:screenOrientation="portrait"
             android:exported="false"
             android:windowSoftInputMode="adjustResize"/>
 
         <activity
             android:name=".MemoryCenterActivity"
+            android:screenOrientation="portrait"
             android:exported="false"
             android:windowSoftInputMode="adjustResize"/>
 
         <activity
             android:name=".BackupActivity"
+            android:screenOrientation="portrait"
             android:exported="false"
             android:windowSoftInputMode="adjustResize"/>
 

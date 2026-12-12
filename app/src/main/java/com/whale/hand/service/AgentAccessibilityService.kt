@@ -30,13 +30,10 @@ class AgentAccessibilityService : AccessibilityService() {
     val nodeMap = HashMap<Int, AccessibilityNodeInfo>()
 
     @Volatile var lastPackage: String = ""
-    /** 最近一次 dumpTree 没拿到活跃窗口，lastPackage 是上一次的旧值 */
     @Volatile var lastPackageStale: Boolean = false
     @Volatile var lastTextNodeCount: Int = 0
     @Volatile var lastDumpOk: Boolean = false
     @Volatile var lastScreenshotError: String = ""
-
-    // ---------------- 生命周期 ----------------
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -44,7 +41,21 @@ class AgentAccessibilityService : AccessibilityService() {
         OverlayManager.attach(this)
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event == null) return
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_VIEW_CLICKED -> {
+                runCatching { com.whale.hand.agent.TaskRunner.maybeAutoPauseOnUserClick() }
+                runCatching {
+                    val text = event.text?.joinToString(" ")?.trim().orEmpty()
+                    if (text.isNotBlank()) com.whale.hand.agent.AutoCapture.onUserClick(text)
+                }
+            }
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                runCatching { com.whale.hand.agent.AutoCapture.onWindowChanged() }
+            }
+        }
+    }
 
     override fun onInterrupt() {}
 
@@ -60,10 +71,8 @@ class AgentAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    /** 当前能访问到的窗口数量 */
     fun windowCount(): Int = runCatching { windows.size }.getOrDefault(0)
 
-    /** 心跳：连续查 3 次，避免切换瞬间误判 */
     fun isAlive(): Boolean {
         repeat(3) {
             if (windowCount() > 0) return true
@@ -71,8 +80,6 @@ class AgentAccessibilityService : AccessibilityService() {
         }
         return false
     }
-
-    // ---------------- 截屏 ----------------
 
     fun screenshotJpeg(quality: Int = 70): ByteArray? {
         var out: ByteArray? = null
@@ -121,10 +128,16 @@ class AgentAccessibilityService : AccessibilityService() {
         return out
     }
 
-    // ---------------- 控件树 ----------------
+    @Suppress("DEPRECATION")
+    private fun recycleDumpedNodes() {
+        for (node in nodeMap.values) {
+            runCatching { node.recycle() }
+        }
+        nodeMap.clear()
+    }
 
     fun dumpTree(): String {
-        nodeMap.clear()
+        recycleDumpedNodes()
         lastTextNodeCount = 0
 
         val root = rootInActiveWindow
@@ -169,6 +182,8 @@ class AgentAccessibilityService : AccessibilityService() {
                             else if (n.isClickable) " [TAP]"
                             else " [TEXT]"
                         )
+                        .append(' ').append(nodeTypeShort(n))
+                        .append(" d").append(depth)
                         .append(" text=\"").append(label).append('"')
                         .append(" center=(").append(rect.centerX()).append(',')
                         .append(rect.centerY()).append(')')
@@ -189,10 +204,20 @@ class AgentAccessibilityService : AccessibilityService() {
         return sb.toString()
     }
 
-    /**
-     * 拿不到活跃窗口时的兜底：从 windows 列表里猜前台包名。
-     * 猜出来的值不可靠，调用方仍需把 lastPackageStale 置 true。
-     */
+    private fun nodeTypeShort(n: android.view.accessibility.AccessibilityNodeInfo): String {
+        val cn = n.className?.toString().orEmpty()
+        return when {
+            cn.endsWith("Button") || cn.endsWith("ImageButton") -> "B"
+            cn.endsWith("EditText") -> "E"
+            cn.endsWith("TextView") -> "T"
+            cn.endsWith("ImageView") -> "I"
+            cn.endsWith("RecyclerView") || cn.endsWith("ListView") || cn.contains("Scroll") -> "L"
+            cn.endsWith("CheckBox") || cn.endsWith("Switch") -> "C"
+            cn.endsWith("WebView") -> "W"
+            else -> ""
+        }
+    }
+
     private fun guessPackageFromWindows(): String {
         val wins = runCatching { windows }.getOrNull() ?: return ""
         var fallback = ""
@@ -212,7 +237,6 @@ class AgentAccessibilityService : AccessibilityService() {
         return fallback
     }
 
-    /** 等界面稳定：连续两次 dump 一致才返回 */
     fun dumpStable(maxWaitMs: Long = 1500L): String {
         var prev = dumpTree()
         val deadline = System.currentTimeMillis() + maxWaitMs
@@ -231,8 +255,6 @@ class AgentAccessibilityService : AccessibilityService() {
         return prev
     }
 
-    // ---------------- 动作 ----------------
-
     fun tap(x: Float, y: Float): Boolean {
         val path = Path().apply { moveTo(x, y) }
         val g = GestureDescription.Builder()
@@ -241,7 +263,6 @@ class AgentAccessibilityService : AccessibilityService() {
         return dispatchGesture(g, null, null)
     }
 
-    /** 单段滑动：按距离自动算时长 */
     private fun swipeSimple(x1: Float, y1: Float, x2: Float, y2: Float): Boolean {
         val path = Path().apply {
             moveTo(x1, y1)
@@ -259,7 +280,6 @@ class AgentAccessibilityService : AccessibilityService() {
         return dispatchGesture(g, null, null)
     }
 
-    /** 快速横向手势：翻页用 */
     private fun swipeGesture(x1: Float, y1: Float, x2: Float, y2: Float): Boolean {
         val path = Path().apply {
             moveTo(x1, y1)
@@ -271,10 +291,6 @@ class AgentAccessibilityService : AccessibilityService() {
         return dispatchGesture(g, null, null)
     }
 
-    /**
-     * 纵向单段滑动，距离封顶 900px；
-     * 横向走快速手势。
-     */
     fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, ms: Long = 300): Boolean {
         val dx = kotlin.math.abs(x2 - x1)
         val dy = kotlin.math.abs(y2 - y1)
@@ -294,10 +310,6 @@ class AgentAccessibilityService : AccessibilityService() {
         return swipeGesture(x1, y1, x2, y2)
     }
 
-    /**
-     * 无障碍滚动：直接让可滚动容器滚，不依赖手势。
-     * 手势滑不动时的兜底。
-     */
     fun scrollContainer(forward: Boolean): Boolean {
         val root = rootInActiveWindow ?: return false
         val target = findScrollable(root) ?: return false
@@ -316,7 +328,6 @@ class AgentAccessibilityService : AccessibilityService() {
         return null
     }
 
-    /** 优先点节点本身；父节点超过半屏视为广告容器，不点它 */
     fun tapNode(id: Int): Boolean {
         val node = nodeMap[id] ?: return false
         val r = Rect().also { node.getBoundsInScreen(it) }
@@ -346,10 +357,6 @@ class AgentAccessibilityService : AccessibilityService() {
         return Point(rect.centerX(), rect.centerY())
     }
 
-    /**
-     * tapNode 最终会点击的位置：最近的、面积不超过半屏的可点击祖先的中心。
-     * 预览层必须用它，否则「画出来的点」和「真正点下去的点」经常不是一个地方。
-     */
     fun nodeClickPoint(id: Int): Point? {
         val node = nodeMap[id] ?: return null
         val dm = resources.displayMetrics
@@ -371,8 +378,26 @@ class AgentAccessibilityService : AccessibilityService() {
         return Point(r.centerX(), r.centerY())
     }
 
-    /** 读节点当前文字，用于输入结果校验 */
     fun nodeText(id: Int): String? = nodeMap[id]?.text?.toString()
+
+    fun findNodeByText(text: String): Int? {
+        if (text.isBlank()) return null
+        var fuzzy: Int? = null
+        for ((id, node) in nodeMap) {
+            val t = node.text?.toString().orEmpty()
+            val d = node.contentDescription?.toString().orEmpty()
+            if (t == text || d == text) return id
+            if (fuzzy == null && (t.contains(text) || d.contains(text))) fuzzy = id
+        }
+        return fuzzy
+    }
+
+    fun tapText(text: String): Boolean {
+        val id = findNodeByText(text) ?: return false
+        return tapNode(id)
+    }
+
+    fun nodeDesc(id: Int): String? = nodeMap[id]?.contentDescription?.toString()
 
     fun setText(id: Int, content: String): Boolean {
         val node = nodeMap[id] ?: return false

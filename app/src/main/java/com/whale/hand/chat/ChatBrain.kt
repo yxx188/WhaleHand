@@ -10,7 +10,6 @@ import com.whale.hand.agent.MemoryStore
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** 聊天回复：text 上屏，task 非空表示要动手，reasoning 是模型思考过程 */
 data class BrainReply(val text: String, val task: String?, val reasoning: String = "")
 
 object ChatBrain {
@@ -34,7 +33,6 @@ object ChatBrain {
         return parse(raw)
     }
 
-    /** 流式版本：思考过程实时回调，结束后返回解析好的回复 */
     fun replyStreaming(
         ctx: Context,
         history: List<ChatMsg>,
@@ -58,7 +56,6 @@ object ChatBrain {
     }
 
     private fun systemPrompt(ctx: Context, effort: Int): String {
-        // 和任务侧统一口径：通用 + 已验证应用条目，按条数注入，带「等级·类别」标签
         val mem = runCatching {
             MemoryStore.chatPromptBlock(
                 ctx,

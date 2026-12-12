@@ -2,6 +2,7 @@ package com.whale.hand.agent
 
 import android.content.Context
 import android.os.Build
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -9,18 +10,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/**
- * 三层记忆里的 L3 语义层：结构化、永久保存、上限 200 条。
- *
- * 文件：filesDir/memory.jsonl，一行一条 JSON。
- * 条目：scope / text / hits / updatedAt / ep / cat
- * - cat：分类 id（内置种子或 CategoryStore 新增的分类）；旧数据为空，读时按规则现算
- * - scope：global 或某个应用的包名
- * - hits：这条知识被不同任务重复印证的次数，验证权在系统，不在模型
- * - 等级由 hits 推导：1 假设、2 观察、3 及以上已验证
- *
- * 旧版 filesDir/AgentMemory.txt 在首次启动时自动迁移，旧文件保留不动。
- */
 object MemoryStore {
 
     const val SCOPE_GLOBAL = "global"
@@ -29,6 +18,7 @@ object MemoryStore {
     const val IMPORT_MERGE = 1
     const val IMPORT_APPEND = 2
 
+    private const val TAG = "MemoryStore"
     private const val FILE_NAME = "memory.jsonl"
     private const val LEGACY_NAME = "AgentMemory.txt"
     private const val MAX_ENTRIES = 200
@@ -38,6 +28,8 @@ object MemoryStore {
     private const val FORGET_MS = 30L * 24L * 60L * 60L * 1000L
 
     private val lock = Any()
+
+    internal val LOCK: Any get() = lock
 
     private val idPattern = Regex("""\bid\s*=\s*\d+""", RegexOption.IGNORE_CASE)
     private val coordPattern = Regex("""\(\s*\d{2,4}\s*,\s*\d{2,4}\s*\)""")
@@ -54,13 +46,10 @@ object MemoryStore {
         val level: String get() = MemoryStore.levelOf(hits)
     }
 
-    /** 模型 remember 解析出来的一条待提交记忆 */
     data class Note(val scope: String, val text: String, val cat: String)
 
-    /** 长期记忆统计（记忆中心顶部卡片用） */
     data class Stats(val total: Int, val verified: Int, val observed: Int, val assumed: Int)
 
-    /** 逐条编辑的结果；merged=true 表示撞上了同内容条目、已经合并 */
     data class UpdateResult(val ok: Boolean, val merged: Boolean, val message: String)
 
     fun levelOf(hits: Int): String = when {
@@ -76,8 +65,6 @@ object MemoryStore {
     }
 
     private fun file(ctx: Context) = File(ctx.filesDir, FILE_NAME)
-
-    // ---------------- 读取 ----------------
 
     fun load(ctx: Context): List<Entry> = synchronized(lock) {
         migrateIfNeeded(ctx)
@@ -109,7 +96,7 @@ object MemoryStore {
                     }
                 }
             }
-        }
+        }.onFailure { Log.e(TAG, "读取 memory.jsonl 失败", it) }
         out
     }
 
@@ -126,8 +113,10 @@ object MemoryStore {
                 o.put("cat", e.cat)
                 sb.append(o.toString()).append('\n')
             }
-            file(ctx).writeText(sb.toString())
-        }
+            if (!AtomicFile.writeText(file(ctx), sb.toString())) {
+                Log.e(TAG, "memory.jsonl 写入失败，本次 " + list.size + " 条没落盘")
+            }
+        }.onFailure { Log.e(TAG, "memory.jsonl 序列化失败", it) }
     }
 
     private fun migrateIfNeeded(ctx: Context) {
@@ -156,14 +145,10 @@ object MemoryStore {
                     list.add(Entry(SCOPE_GLOBAL, t.take(TEXT_LIMIT), hits, now, ""))
                 }
             }
-        }
+        }.onFailure { Log.e(TAG, "迁移旧记忆 " + LEGACY_NAME + " 失败", it) }
         saveAll(ctx, trim(list, now))
     }
 
-    /**
-     * 按当前包名取记忆：通用条目 + 这个应用的条目。
-     * 排序：hits 高的优先，其次新的优先。
-     */
     fun recall(ctx: Context, pkg: String, limit: Int = MAX_INJECT): List<Entry> {
         val p = pkg.trim()
         return load(ctx)
@@ -172,7 +157,6 @@ object MemoryStore {
             .take(limit)
     }
 
-    /** 注入 prompt 的正文，空串表示还没有记忆 */
     fun recallText(ctx: Context, pkg: String): String {
         val list = recall(ctx, pkg)
         if (list.isEmpty()) return ""
@@ -185,12 +169,6 @@ object MemoryStore {
         return sb.toString().trim()
     }
 
-    // ---------------- 注入渲染（记忆中心统一口径） ----------------
-
-    /**
-     * 任务注入：通用条目 + 当前应用条目，按 hits / 新鲜度取 limit 条。
-     * 标签格式 `- [已验证·路径]（通用）内容`；showTags=false 时省掉「等级·类别」。
-     */
     fun promptBlock(ctx: Context, pkg: String, limit: Int, showTags: Boolean): String {
         if (limit <= 0) return ""
         val list = recall(ctx, pkg, limit)
@@ -198,7 +176,6 @@ object MemoryStore {
         return renderBlock(ctx, list, showTags)
     }
 
-    /** 聊天注入：通用条目 + 已验证的应用条目（hits ≥ 3），最多 limit 条 */
     fun chatPromptBlock(ctx: Context, limit: Int, showTags: Boolean): String {
         if (limit <= 0) return ""
         val all = load(ctx)
@@ -211,7 +188,6 @@ object MemoryStore {
         return renderBlock(ctx, list, showTags)
     }
 
-    /** 分类 id → 中文显示名；查不到的分类一律显示「其他」 */
     fun catLabel(ctx: Context, cat: String): String {
         val id = cat.trim()
         if (id.isEmpty()) return MemoryCategory.label(MemoryCategory.MISC)
@@ -220,7 +196,6 @@ object MemoryStore {
     }
 
     private fun renderBlock(ctx: Context, list: List<Entry>, showTags: Boolean): String {
-        // 分类表只读一次，避免每条记忆都去读盘
         val categories = if (showTags) CategoryStore.list(ctx) else emptyList()
         val sb = StringBuilder()
         for (e in list) {
@@ -244,9 +219,6 @@ object MemoryStore {
         else -> "假设"
     }
 
-    // ---------------- 写入 ----------------
-
-    /** 去掉坐标、id、#编号；太短也丢弃 */
     fun sanitize(raw: String): String {
         val t = raw.trim().replace('\n', ' ').trim()
         if (t.length < 3) return ""
@@ -257,7 +229,6 @@ object MemoryStore {
         return t.take(TEXT_LIMIT)
     }
 
-    /** 模型可以写 global: 前缀表示这条知识任何应用都成立 */
     fun splitScope(raw: String): Pair<String, String> {
         var t = raw.trim()
         val lower = t.lowercase(Locale.US)
@@ -280,12 +251,6 @@ object MemoryStore {
         return "" to t
     }
 
-    /**
-     * 一局结束时提交。同一 scope 同一内容再出现就是 hits+1，
-     * 换了一个 episode 才算：本局自己重复写不涨 hits。
-     * 自动写入不备份（手动增改删才备份）。
-     * @return 实际写入或刷新的条数
-     */
     fun commit(ctx: Context, notes: List<Note>, pkg: String, episode: String): Int {
         if (notes.isEmpty()) return 0
         synchronized(lock) {
@@ -320,11 +285,6 @@ object MemoryStore {
         }
     }
 
-    /**
-     * 案例卡生成后回来对一遍 L3：卡里出现过的知识 hits+1，
-     * 同一批知识被三次不同任务走通，就自动升到已验证。
-     * @return 被提升的条数
-     */
     fun reinforceByCase(ctx: Context, pkg: String, path: String, pitfall: String): Int {
         val p = pkg.trim()
         val probe = norm("$path $pitfall")
@@ -362,12 +322,6 @@ object MemoryStore {
 
     fun count(ctx: Context): Int = load(ctx).size
 
-    // ---------------- 记忆中心：逐条编辑 ----------------
-
-    /**
-     * 手动新增一条。写前自动备份 memory.jsonl。
-     * @return false 表示内容太短，或同作用域已有同一条
-     */
     fun add(ctx: Context, scope: String, text: String, cat: String): Boolean {
         val body = cleanText(text) ?: return false
         val s = scope.trim().ifBlank { SCOPE_GLOBAL }
@@ -384,10 +338,6 @@ object MemoryStore {
         }
     }
 
-    /**
-     * 逐条修改。改作用范围 / 内容后撞上已有条目时自动合并：
-     * hits 取大、cat 用新分类、删掉旧条目。
-     */
     fun update(
         ctx: Context,
         scope: String,
@@ -441,7 +391,6 @@ object MemoryStore {
         }
     }
 
-    /** 删除一条 */
     fun delete(ctx: Context, scope: String, text: String): Boolean {
         val s = scope.trim().ifBlank { SCOPE_GLOBAL }
         val key = norm(text)
@@ -458,7 +407,6 @@ object MemoryStore {
         }
     }
 
-    /** 人工校正印证次数（1 假设 / 2 观察 / 3 及以上已验证） */
     fun setHits(ctx: Context, scope: String, text: String, hits: Int): Boolean {
         val s = scope.trim().ifBlank { SCOPE_GLOBAL }
         val key = norm(text)
@@ -478,7 +426,6 @@ object MemoryStore {
         }
     }
 
-    /** 改分类；cat 为空则按规则重新归类 */
     fun setCategory(ctx: Context, scope: String, text: String, cat: String): Boolean {
         val s = scope.trim().ifBlank { SCOPE_GLOBAL }
         val key = norm(text)
@@ -511,7 +458,6 @@ object MemoryStore {
         return Stats(list.size, verified, observed, assumed)
     }
 
-    /** 每个分类的条数，按条数从多到少 */
     fun categoryStats(ctx: Context): List<Pair<String, Int>> {
         val counts = HashMap<String, Int>()
         for (e in load(ctx)) {
@@ -523,7 +469,6 @@ object MemoryStore {
             .map { it.key to it.value }
     }
 
-    /** 某局任务写下的记忆（记忆中心按来源筛选用） */
     fun findByEpisode(ctx: Context, ep: String): List<Entry> {
         val id = ep.trim()
         if (id.isEmpty()) return emptyList()
@@ -538,7 +483,6 @@ object MemoryStore {
         return t.take(TEXT_LIMIT)
     }
 
-    /** cat 可能是种子 id、中文名或分类表 id；空则按规则归类 */
     private fun resolveCat(ctx: Context, text: String, cat: String): String {
         val c = cat.trim()
         if (c.isEmpty()) return MemoryCategory.classify(text)
@@ -547,9 +491,6 @@ object MemoryStore {
         return MemoryCategory.classify(text)
     }
 
-    // ---------------- 手工编辑 ----------------
-
-    /** 面板里显示的文本，一行一条：scope :: 内容 */
     fun editText(ctx: Context): String {
         val list = load(ctx)
             .sortedWith(compareByDescending<Entry> { it.hits }.thenByDescending { it.updatedAt })
@@ -560,7 +501,6 @@ object MemoryStore {
         return sb.toString().trim()
     }
 
-    /** 面板保存：没有 :: 的行按通用记忆算，hits 相同的保留原有等级 */
     fun saveFromText(ctx: Context, text: String): Int {
         synchronized(lock) {
             val old = load(ctx)
@@ -599,8 +539,6 @@ object MemoryStore {
             return out.size
         }
     }
-
-    // ---------------- 导出 / 导入 ----------------
 
     fun exportJson(ctx: Context): String {
         val arr = JSONArray()
@@ -644,10 +582,6 @@ object MemoryStore {
             body + "\n"
     }
 
-    /**
-     * 兼容两种格式：V1.5 的 entries 数组，和 V1.4 及以前的 memory 纯文本。
-     * @return 实际写入或合并的条数
-     */
     fun importJson(ctx: Context, raw: String, mode: Int): Int {
         val incoming = ArrayList<Entry>()
         val root = runCatching { JSONObject(raw) }.getOrNull()
@@ -729,9 +663,6 @@ object MemoryStore {
         }
     }
 
-    // ---------------- 淘汰与工具 ----------------
-
-    /** 30 天没用过且 hits 小于 2 的丢掉，总量超过 200 时按 hits 和新鲜度砍 */
     private fun trim(list: List<Entry>, now: Long): List<Entry> {
         val alive = list.filter { e -> e.hits >= 2 || now - e.updatedAt < FORGET_MS }
         if (alive.size <= MAX_ENTRIES) return alive
